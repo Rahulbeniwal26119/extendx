@@ -20,7 +20,8 @@ For the Android APK alone, run `./release.sh apk`. For a signature recheck, run
 
 ## GitHub release
 
-1. Update `VERSION`, commit the finished changes, and push `main`.
+1. Update `VERSION` and the README's versioned download links and install command, commit
+   the finished changes, and push `main`.
 2. Wait for both CI jobs to pass. CI builds the Linux package and a debug APK; the debug
    artifact is for testing and is not the signed release APK.
 3. Tag that commit and push the tag:

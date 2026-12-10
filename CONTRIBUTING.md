@@ -11,6 +11,11 @@ For USB problems, mention whether each approval prompt appeared and whether anot
 cable works. For Wi-Fi problems, mention whether manually entering the computer's address
 works.
 
+Use the [bug report](https://github.com/Rahulbeniwal26119/extendx/issues/new?template=bug_report.yml)
+or [compatibility report](https://github.com/Rahulbeniwal26119/extendx/issues/new?template=compatibility_report.yml)
+template. For usage help, see [SUPPORT.md](SUPPORT.md). Send sensitive security reports using
+[SECURITY.md](SECURITY.md).
+
 Attach the relevant part of `extendx logs`, or run the source host with `--stats`. Remove
 hostnames, usernames, device serial numbers, IP addresses you do not want to share, and
 unrelated application content. Never share keystores, passwords, `trusted.json`, or pairing
@@ -18,7 +23,7 @@ keys. Use generic data when adding screenshots; include credits for third-party 
 
 ## Develop and check
 
-Follow the [source build instructions](README.md#build-from-source), then run the checks
+Follow the [source build instructions](docs/BUILDING.md), then run the checks
 relevant to your change:
 
 ```bash

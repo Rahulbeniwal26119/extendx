@@ -1,5 +1,6 @@
 name: Bug report
 description: Report a connection, display, or app problem.
+labels: [bug]
 body:
   - type: markdown
     attributes:

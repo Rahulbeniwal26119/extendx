@@ -1,0 +1,19 @@
+name: Setup question
+description: Get help installing, pairing, or using ExtendX.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: Check the README and docs/TROUBLESHOOTING.md first. Do not attach signing keys, passwords, device serial numbers, or trusted.json.
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you need help with?
+      description: Explain your goal and what you have tried.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Your setup
+      description: Include your ExtendX version, Linux/GNOME version, Android model/version, and connection type if relevant.

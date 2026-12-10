@@ -1,0 +1,24 @@
+# How ExtendX works
+
+```text
+Linux / GNOME                                Android
+┌──────────────────────────┐                ┌───────────────────────┐
+│ Virtual monitor          │  USB / Wi-Fi   │ ExtendX app           │
+│ PipeWire → GStreamer     ├───────────────►│ Hardware video decoder│
+│ Cursor position + image  ├───────────────►│ Local cursor drawing  │
+│ Touch injection          │◄───────────────┤ Touch events          │
+└──────────────────────────┘                └───────────────────────┘
+```
+
+GNOME's ScreenCast API creates a virtual monitor. A native C helper captures it through
+PipeWire and encodes video with GStreamer. The Python host handles discovery, pairing,
+resizing, and touch input. A usbfs bridge carries the stream over Android Open Accessory
+mode when using a cable. The Kotlin app decodes video with MediaCodec. The virtual monitor
+is removed when the device disconnects.
+
+| Path | Purpose |
+| --- | --- |
+| [`host/`](../host/) | Python host, GTK4/libadwaita app, and native capture/USB helpers |
+| [`android/`](../android/) | Android app and Gradle wrapper |
+| [`packaging/`](../packaging/) | Debian package, desktop entry, service, and udev rule |
+| [`docs/`](./) | Signing, releases, and screenshots |

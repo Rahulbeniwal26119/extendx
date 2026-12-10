@@ -1,0 +1,55 @@
+name: Compatibility report
+description: Share a working setup or help document a compatibility problem.
+labels: [compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for testing ExtendX. Report your observed results; omit serial numbers, private addresses, and pairing keys.
+  - type: input
+    id: version
+    attributes:
+      label: ExtendX version
+      placeholder: Release version or commit
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Linux desktop
+      placeholder: Distribution, GNOME version, and session type
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Android device
+      placeholder: Model and Android version; no serial number
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection tested
+      options:
+        - USB accessory mode
+        - Wi-Fi
+        - USB tethering
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Working
+        - Working with limitations
+        - Unable to connect or stream
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What did you observe?
+      description: Include resolution, requested frame rate, touch/cursor behavior, reconnect results, and any limitations. Separate measured results from estimates.
+    validations:
+      required: true

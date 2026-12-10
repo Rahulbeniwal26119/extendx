@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest a useful change or discuss a larger contribution.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe your setup and what you are trying to do.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested behavior
+      description: What would you like ExtendX to do? Alternatives are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add relevant platform details or examples. Remove personal information from attachments.
