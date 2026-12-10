@@ -1,0 +1,41 @@
+#!/bin/sh
+# ExtendX — use an Android phone or tablet as an extended monitor (GNOME, Wayland).
+LIB="${EXTENDX_LIB:-/usr/lib/extendx}"
+
+notify() {
+    gdbus call --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        ExtendX 0 extendx "$1" "$2" '[]' '{}' 6000 >/dev/null 2>&1 || true
+}
+
+case "$1" in
+    start)
+        systemctl --user start extendx.service &&
+            notify "ExtendX is running" "Open the ExtendX app on your tablet or phone and tap this computer."
+        exit $? ;;
+    stop)
+        systemctl --user stop extendx.service && notify "ExtendX stopped" ""
+        exit $? ;;
+    enable)  exec systemctl --user enable --now extendx.service ;;
+    disable) exec systemctl --user disable --now extendx.service ;;
+    status)  exec systemctl --user status extendx.service ;;
+    logs)    exec journalctl --user -u extendx.service -f ;;
+    app)     shift; exec /usr/bin/python3 "$LIB/extendx_app.py" "$@" ;;
+    run)     shift ;;
+    -h|--help|help)
+        cat <<USAGE
+Usage: extendx [command]
+
+  app            open the ExtendX window (what the app menu entry does)
+  run [options]  run the host in this terminal (default; see: extendx run --help)
+  start          start ExtendX in the background
+  stop           stop the background host
+  enable         start ExtendX automatically at every login
+  disable        stop starting it at login
+  status         show whether the background host is running
+  logs           follow the background host's log
+USAGE
+        exit 0 ;;
+esac
+exec /usr/bin/python3 -u "$LIB/extendx_host.py" "$@"

@@ -1,0 +1,557 @@
+package com.extendx.display
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** Fullscreen surface that shows the virtual monitor and sends touches back. */
+class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
+
+    private lateinit var root: FrameLayout
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var status: TextView
+    private lateinit var menuButton: TextView
+    private lateinit var fpsView: TextView
+    private lateinit var cursorView: android.widget.ImageView
+    @Volatile private var hotX = 0
+    @Volatile private var hotY = 0
+    @Volatile private var cursorX = 0
+    @Volatile private var cursorY = 0
+    @Volatile private var cursorVisible = false
+    private var spriteW = 0
+    private var spriteH = 0
+    private val cursorUpdate = Runnable { placeCursor() }
+    private var client: StreamClient? = null
+    private val prefs by lazy { getSharedPreferences("extendx", MODE_PRIVATE) }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+        requestHighRefreshMode()
+        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        surfaceView = SurfaceView(this)
+        surfaceView.holder.addCallback(this)
+        surfaceView.setOnTouchListener { v, e -> onSurfaceTouch(v, e); true }
+        root.addView(surfaceView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        status = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            gravity = Gravity.CENTER
+            text = "Starting…"
+        }
+        root.addView(status, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Cursor drawn locally from the computer's cursor updates; not clickable, so touches
+        // fall through to the surface underneath.
+        cursorView = android.widget.ImageView(this).apply {
+            visibility = View.GONE
+            scaleType = android.widget.ImageView.ScaleType.FIT_XY
+            layoutParams = FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.START)
+        }
+        root.addView(cursorView)
+        fpsView = createFpsView()
+        root.addView(fpsView)
+        menuButton = createMenuButton()
+        root.addView(menuButton)
+        setContentView(root)
+        root.post { placeMenuButton() }
+        updateFpsVisibility()
+        hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    // --- surface lifecycle drives the connection (like plugging the monitor in / out)
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        if (client != null) return
+        val (w, h) = chosenResolution()
+        val acc: android.hardware.usb.UsbAccessory? = if (Build.VERSION.SDK_INT >= 33)
+            intent.getParcelableExtra(EXTRA_ACCESSORY, android.hardware.usb.UsbAccessory::class.java)
+        else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_ACCESSORY)
+        val usb = acc?.let { UsbLink.open(this, it) }
+        if (acc != null && usb == null) {
+            Toast.makeText(this, "Couldn't open the USB connection. Unplug the cable and plug it in again.",
+                Toast.LENGTH_LONG).show()
+            return finish()
+        }
+        client = StreamClient(
+            host = if (usb != null) "" else intent.getStringExtra(EXTRA_HOST) ?: return finish(),
+            port = intent.getIntExtra(EXTRA_PORT, 7860),
+            surface = holder.surface,
+            screenW = w,
+            screenH = h,
+            deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
+            listener = this,
+            fps = chosenFps(),
+            deviceId = Pairing.deviceId(this),
+            pairing = Pairing.store(this),
+            usb = usb,
+        ).also { it.start() }
+        applyFrameRate(holder, chosenFps())
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        client?.stop()
+        client = null
+    }
+
+    override fun onStop() {
+        super.onStop()
+        ticker.removeCallbacks(tick)
+        // Leaving the app = unplug the monitor, so windows move back to the laptop.
+        client?.stop()
+        client = null
+        finish()
+    }
+
+    // --- StreamClient.Listener (called from background threads)
+    override fun onStatus(text: String) = runOnUiThread { status.text = text }
+
+    override fun onStarted(width: Int, height: Int) = runOnUiThread { fitSurface(width, height) }
+
+    override fun onFirstFrame() = runOnUiThread { status.visibility = View.GONE }
+
+    override fun onCursor(x: Int, y: Int, visible: Boolean) {
+        cursorX = x
+        cursorY = y
+        cursorVisible = visible
+        // Coalesce: one layout update per UI frame no matter how many packets arrive.
+        root.removeCallbacks(cursorUpdate)
+        root.postOnAnimation(cursorUpdate)
+    }
+
+    override fun onSprite(hotX: Int, hotY: Int, bitmap: android.graphics.Bitmap) = runOnUiThread {
+        this.hotX = hotX
+        this.hotY = hotY
+        spriteW = bitmap.width
+        spriteH = bitmap.height
+        cursorView.setImageBitmap(bitmap)
+        placeCursor()
+    }
+
+    /** Map the stream-pixel hotspot position onto the (letterboxed) surface. */
+    private fun placeCursor() {
+        val c = client
+        if (c == null || !cursorVisible || spriteW == 0 || c.streamW == 0) {
+            cursorView.visibility = View.GONE
+            return
+        }
+        val scale = surfaceView.width.toFloat() / c.streamW
+        val w = (spriteW * scale).roundToInt().coerceAtLeast(1)
+        val h = (spriteH * scale).roundToInt().coerceAtLeast(1)
+        val lp = cursorView.layoutParams
+        if (lp.width != w || lp.height != h) {
+            lp.width = w
+            lp.height = h
+            cursorView.layoutParams = lp
+        }
+        cursorView.translationX = surfaceView.left + (cursorX - hotX) * scale
+        cursorView.translationY = surfaceView.top + (cursorY - hotY) * scale
+        cursorView.visibility = View.VISIBLE
+    }
+
+    private var pinDialog: PinDialog? = null
+
+    override fun onPinRequired(hostName: String, triesLeft: Int, wrong: Boolean) = runOnUiThread {
+        if (isFinishing) return@runOnUiThread
+        val existing = pinDialog
+        if (wrong && existing != null && existing.isShowing) {
+            existing.showWrong(triesLeft)
+            return@runOnUiThread
+        }
+        existing?.finish()
+        pinDialog = PinDialog(this, hostName,
+            onPin = { pin -> client?.submitPin(pin) },
+            onCancel = { client?.cancelPin() }).also { it.show() }
+    }
+
+    override fun onPaired(hostName: String) = runOnUiThread {
+        pinDialog?.finish()
+        pinDialog = null
+        Toast.makeText(this, "Paired with $hostName. It won't ask again.", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onClosed(error: String?) = runOnUiThread {
+        pinDialog?.finish()
+        pinDialog = null
+        if (isFinishing) return@runOnUiThread
+        Toast.makeText(this, error?.let { "Disconnected: $it" } ?: "Disconnected", Toast.LENGTH_LONG).show()
+        finish()
+    }
+
+    // --- resolution
+    /** Native panel size, landscape (long side first). */
+    private fun nativeSize(): Pair<Int, Int> {
+        val (a, b) = screenSize()
+        return maxOf(a, b) to minOf(a, b)
+    }
+
+    /** Same aspect ratio as the panel, from native down to ~800 px wide. */
+    private fun resolutionChoices(): List<Pair<Int, Int>> {
+        val (nw, nh) = nativeSize()
+        val widths = (listOf(nw) + listOf(2560, 2048, 1920, 1680, 1600, 1440, 1366, 1280, 1024, 960, 800)
+            .filter { it < nw }).distinct()
+        return widths.map { w -> w to ((w.toLong() * nh / nw).toInt() and 1.inv()) }
+    }
+
+    /** Resolution remembered from last time (0 = native). */
+    private fun chosenResolution(): Pair<Int, Int> {
+        val saved = prefs.getInt(PREF_WIDTH, 0)
+        return resolutionChoices().firstOrNull { it.first == saved } ?: nativeSize()
+    }
+
+    private fun showMenu() {
+        val c = client ?: return
+        val fpsOn = prefs.getBoolean(PREF_SHOW_FPS, true)
+        val items = arrayOf(
+            "Resolution:  ${c.streamW} × ${c.streamH}  ›",
+            "Frame rate:  ${chosenFps()} fps  ›",
+            if (fpsOn) "Hide FPS counter" else "Show FPS counter",
+            "Disconnect",
+        )
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("ExtendX settings")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showResolutionMenu()
+                    1 -> showFrameRateMenu()
+                    2 -> {
+                        prefs.edit().putBoolean(PREF_SHOW_FPS, !fpsOn).apply()
+                        updateFpsVisibility()
+                    }
+                    3 -> finish()
+                }
+            }
+            .show()
+    }
+
+    // --- frame rate
+    /** The user's "screen refresh rate" cap from system settings (0 = none). */
+    private fun userPeakRefresh(): Float = try {
+        android.provider.Settings.System.getFloat(contentResolver, "peak_refresh_rate", 0f)
+    } catch (_: Exception) { 0f }
+
+    /** Highest refresh rate we can actually get: the panel's max, limited by the
+     *  user's refresh-rate setting. Asking for more than that setting allows makes
+     *  Android ignore the request and fall back to 60 Hz. */
+    private fun maxRefresh(): Int {
+        @Suppress("DEPRECATION")
+        val d = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
+        val panel = d?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
+        val cap = userPeakRefresh()
+        return (if (cap >= 30f) minOf(panel, cap) else panel).roundToInt()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentRefresh(): Int =
+        ((if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay)?.refreshRate ?: 60f).roundToInt()
+
+    private fun frameRateChoices(): List<Int> {
+        val max = maxRefresh()
+        return (listOf(30, 60, 90, 120, 144, 165).filter { it < max } + max).distinct().sorted()
+    }
+
+    /** Saved choice, or the panel's maximum by default. */
+    private fun chosenFps(): Int {
+        val saved = prefs.getInt(PREF_FPS, 0)
+        return if (saved in frameRateChoices()) saved else maxRefresh()
+    }
+
+    /** Apps get 60 Hz on many tablets unless they ask: pick the fastest mode at this size. */
+    private fun requestHighRefreshMode() {
+        @Suppress("DEPRECATION")
+        val d = (if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay) ?: return
+        val cur = d.mode
+        val limit = maxRefresh() + 0.5f
+        val best = d.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .filter { it.refreshRate <= limit }
+            .maxByOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+    }
+
+    private fun applyFrameRate(holder: SurfaceHolder, fps: Int) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    holder.surface.setFrameRate(fps.toFloat(),
+                        android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                        android.view.Surface.CHANGE_FRAME_RATE_ALWAYS)
+                } else {
+                    holder.surface.setFrameRate(fps.toFloat(), android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        // Android 15+: frame-rate categories default video surfaces to "normal" (60 Hz).
+        if (Build.VERSION.SDK_INT >= 35) {
+            try {
+                surfaceView.requestedFrameRate = fps.toFloat()
+                root.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun showFrameRateMenu() {
+        val c = client ?: return
+        val choices = frameRateChoices()
+        val current = chosenFps()
+        val labels = choices.map { f -> (if (f == current) "✓  " else "     ") + "$f fps" +
+            if (f == maxRefresh()) "   (screen max)" else "" }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Frame rate")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val f = choices[which]
+                prefs.edit().putInt(PREF_FPS, f).apply()
+                if (f != current) {
+                    c.requestFps(f)
+                    applyFrameRate(surfaceView.holder, f)
+                    Toast.makeText(this, "Switching to $f fps…", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
+    private fun showResolutionMenu() {
+        val c = client ?: return
+        val choices = resolutionChoices()
+        val (nw, _) = nativeSize()
+        val current = c.streamW
+        val labels = choices.map { (w, h) ->
+            val pct = (w * 100f / nw).roundToInt()
+            val tag = if (w == nw) "native" else "$pct%"
+            (if (w == current) "✓  " else "     ") + "$w × $h   ($tag)"
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Display resolution")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val (w, h) = choices[which]
+                prefs.edit().putInt(PREF_WIDTH, if (w == nw) 0 else w).apply()
+                if (w != current) {
+                    c.requestResize(w, h)
+                    status.text = "Switching to $w × $h…"
+                    status.visibility = View.VISIBLE
+                }
+            }
+            .show()
+    }
+
+    // --- FPS counter (top-left; top-right is where window close buttons live)
+    private fun createFpsView() = TextView(this).apply {
+        setTextColor(Color.WHITE)
+        textSize = 12f
+        typeface = android.graphics.Typeface.MONOSPACE
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(6).toFloat()
+            setColor(0x99000000.toInt())
+        }
+        layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START).apply { setMargins(dp(8), dp(8), 0, 0) }
+        text = "— fps"
+    }
+
+    private fun updateFpsVisibility() {
+        val on = prefs.getBoolean(PREF_SHOW_FPS, true)
+        fpsView.visibility = if (on) View.VISIBLE else View.GONE
+        ticker.removeCallbacks(tick)
+        if (on) ticker.post(tick)
+    }
+
+    private val ticker = Handler(Looper.getMainLooper())
+    private var lastFrames = 0
+    private var lastBytes = 0L
+    private var lastTick = 0L
+    private val tick = object : Runnable {
+        override fun run() {
+            val c = client
+            val now = SystemClock.elapsedRealtime()
+            if (c != null && lastTick != 0L) {
+                val secs = ((now - lastTick) / 1000f).coerceAtLeast(0.001f)
+                val frames = c.renderedFrames.get()
+                val bytes = c.receivedBytes.get()
+                val fps = ((frames - lastFrames) / secs).roundToInt()
+                val mbit = (bytes - lastBytes) * 8 / secs / 1_000_000f
+                val ll = if (c.decoderName.contains("lowlatency", ignoreCase = true) ||
+                    c.decoderName.contains("low_latency", ignoreCase = true)) "  LL" else ""
+                fpsView.text = String.format("%3d fps  %4.1f Mbit/s  %d×%d  %d Hz%s", fps, mbit, c.streamW, c.streamH, currentRefresh(), ll)
+                lastFrames = frames
+                lastBytes = bytes
+            } else if (c != null) {
+                lastFrames = c.renderedFrames.get()
+                lastBytes = c.receivedBytes.get()
+            }
+            lastTick = now
+            ticker.postDelayed(this, 1000)
+        }
+    }
+
+    // --- floating ⚙ button: tap = menu, drag = move it out of the way
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createMenuButton(): TextView {
+        val size = dp(44)
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        return TextView(this).apply {
+            text = "⚙"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            alpha = 0.45f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xCC202020.toInt())
+            }
+            layoutParams = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START)
+            var downX = 0f
+            var downY = 0f
+            var startL = 0
+            var startT = 0
+            var dragging = false
+            setOnTouchListener { v, e ->
+                val lp = v.layoutParams as FrameLayout.LayoutParams
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = e.rawX; downY = e.rawY
+                        startL = lp.leftMargin; startT = lp.topMargin
+                        dragging = false
+                        v.alpha = 0.9f
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = e.rawX - downX
+                        val dy = e.rawY - downY
+                        if (!dragging && (abs(dx) > slop || abs(dy) > slop)) dragging = true
+                        if (dragging) {
+                            lp.leftMargin = (startL + dx.toInt()).coerceIn(0, root.width - v.width)
+                            lp.topMargin = (startT + dy.toInt()).coerceIn(0, root.height - v.height)
+                            v.layoutParams = lp
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.alpha = 0.45f
+                        if (dragging) {
+                            prefs.edit()
+                                .putFloat(PREF_BTN_X, lp.leftMargin / (root.width - v.width).coerceAtLeast(1).toFloat())
+                                .putFloat(PREF_BTN_Y, lp.topMargin / (root.height - v.height).coerceAtLeast(1).toFloat())
+                                .apply()
+                        } else if (e.actionMasked == MotionEvent.ACTION_UP) {
+                            showMenu()
+                        }
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    private fun placeMenuButton() {
+        val lp = menuButton.layoutParams as FrameLayout.LayoutParams
+        val fx = prefs.getFloat(PREF_BTN_X, 1f)    // default: bottom-right corner
+        val fy = prefs.getFloat(PREF_BTN_Y, 1f)
+        val margin = dp(8)
+        lp.leftMargin = (fx * (root.width - lp.width - margin)).toInt().coerceAtLeast(0)
+        lp.topMargin = (fy * (root.height - lp.height - margin)).toInt().coerceAtLeast(0)
+        menuButton.layoutParams = lp
+    }
+
+    /** Letterbox the surface to the stream's aspect ratio so touches map 1:1. */
+    private fun fitSurface(w: Int, h: Int) {
+        val rw = root.width.takeIf { it > 0 } ?: return
+        val rh = root.height.takeIf { it > 0 } ?: return
+        val scale = minOf(rw.toFloat() / w, rh.toFloat() / h)
+        surfaceView.layoutParams = FrameLayout.LayoutParams((w * scale).toInt(), (h * scale).toInt(), Gravity.CENTER)
+    }
+
+    private fun onSurfaceTouch(v: View, e: MotionEvent) {
+        val c = client ?: return
+        val vw = v.width.toFloat().coerceAtLeast(1f)
+        val vh = v.height.toFloat().coerceAtLeast(1f)
+        fun send(action: Int, i: Int) = c.sendTouch(action, e.getPointerId(i), e.getX(i) / vw, e.getY(i) / vh)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> send(TOUCH_DOWN, e.actionIndex)
+            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) send(TOUCH_MOVE, i)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(TOUCH_UP, e.actionIndex)
+            MotionEvent.ACTION_CANCEL -> for (i in 0 until e.pointerCount) send(TOUCH_UP, i)
+        }
+    }
+
+    private fun screenSize(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val b = windowManager.maximumWindowMetrics.bounds
+            return b.width() to b.height()
+        }
+        val m = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(m)
+        return m.widthPixels to m.heightPixels
+    }
+
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            @Suppress("DEPRECATION") // edge-to-edge is already forced on Android 15+
+            if (Build.VERSION.SDK_INT < 35) window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+        }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    companion object {
+        const val EXTRA_HOST = "host"
+        const val EXTRA_PORT = "port"
+        const val EXTRA_ACCESSORY = "accessory"
+        private const val PREF_WIDTH = "res_width"
+        private const val PREF_BTN_X = "btn_x"
+        private const val PREF_BTN_Y = "btn_y"
+        private const val PREF_SHOW_FPS = "show_fps"
+        private const val PREF_FPS = "fps"
+        private const val TOUCH_DOWN = 0
+        private const val TOUCH_MOVE = 1
+        private const val TOUCH_UP = 2
+    }
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ExtendX
+GenericName=Extended Display
+Comment=Use an Android tablet or phone as an extra monitor
+Exec=extendx app
+Icon=extendx
+Terminal=false
+StartupNotify=true
+Categories=Utility;GTK;
+Keywords=monitor;display;screen;tablet;second;extend;

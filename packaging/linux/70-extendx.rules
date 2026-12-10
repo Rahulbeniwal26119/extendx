@@ -1,0 +1,9 @@
+# ExtendX: let the person at the computer use an Android phone or tablet over the USB cable.
+# uaccess gives the logged-in desktop user (only) access to the device node, nothing more.
+
+# Android devices (ADB, MTP/PTP or USB tethering interfaces): needed to ask them to switch
+# into accessory mode. ExtendX only does that for devices you approve in its window.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:ff4201:*|*:060101:*|*:e00103:*|*:ef0401:*|*:020d00:*", TAG+="uaccess"
+
+# A device in Android accessory mode (Google's accessory IDs), which carries the display.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d0[0-5]", TAG+="uaccess"

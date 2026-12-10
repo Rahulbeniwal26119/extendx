@@ -1,0 +1,493 @@
+package com.extendx.display
+
+import android.media.MediaCodec
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.Build
+import android.util.Log
+import android.view.Surface
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
+
+/**
+ * Talks to extendx_host.py:
+ *   -> {"name","width","height","codecs","device_id","auth":true} + "\n"
+ *   <- {"auth":"hello","host_id","host","nonce","known"}
+ *   -> {"proof": hex(HMAC-SHA256(key, "extendx-auth:" + nonce))}   if paired, else {"pair":true}
+ *   <- {"auth":"pin","tries"[,"wrong"]}  ->  {"pin":"123456"} or {"cancel":true}  (PIN shown on the computer)
+ *   <- {"auth":"paired","key"}           (store it: proves this device next time)
+ *   <- {"codec","width","height"} + "\n"   (or {"error"})
+ *   <- frames: u32 length, u8 flags (1 = keyframe, 2 = config JSON {codec,width,height}), u64 pts_us, payload
+ *   -> input:  u8 type (1 touch, 2 keyframe request, 3 frame ack, 4 resize w=x h=y, 5 fps, 6 bye, 7 ping),
+ *              u8 action, u8 slot, f32 x, f32 y
+ *      Every received frame is acked; the host keeps at most a few frames in flight,
+ *      so a slow link drops frames instead of building up seconds of lag.
+ */
+class StreamClient(
+    private val host: String,
+    private val port: Int,
+    private val surface: Surface,
+    private val screenW: Int,
+    private val screenH: Int,
+    private val deviceName: String,
+    private val listener: Listener,
+    private val fps: Int = 60,
+    private val deviceId: String = "",
+    private val pairing: PairingStore? = null,
+    /** Stream over the USB cable (accessory mode) instead of the network. */
+    private val usb: UsbLink? = null,
+) {
+    /** Keys from pairing, one per computer. */
+    interface PairingStore {
+        fun key(hostId: String): String?
+        fun saveKey(hostId: String, key: String)
+        fun forget(hostId: String)
+    }
+
+    private val pinQueue = LinkedBlockingQueue<String>()
+
+    /** Answer to onPinRequired. */
+    fun submitPin(pin: String) { pinQueue.offer(pin) }
+    fun cancelPin() { pinQueue.offer(CANCEL) }
+
+    interface Listener {
+        fun onStatus(text: String)
+        fun onStarted(width: Int, height: Int)
+        fun onFirstFrame()
+        fun onClosed(error: String?)
+        /** Cursor hotspot position in stream pixels (called on the network thread). */
+        fun onCursor(x: Int, y: Int, visible: Boolean) {}
+        /** New cursor image (RGBA) with its hotspot (called on the network thread). */
+        fun onSprite(hotX: Int, hotY: Int, bitmap: android.graphics.Bitmap) {}
+        /** First connection to this computer: ask for the PIN it shows, then submitPin(). */
+        fun onPinRequired(hostName: String, triesLeft: Int, wrong: Boolean) {}
+        fun onPaired(hostName: String) {}
+    }
+
+    @Volatile private var running = true
+    @Volatile private var gotGreeting = false
+    @Volatile private var socket: Socket? = null
+    @Volatile private var out: OutputStream? = null
+    private val sender = Executors.newSingleThreadExecutor()
+    private var mime = MediaFormat.MIMETYPE_VIDEO_AVC
+    @Volatile private var codec: MediaCodec? = null
+    @Volatile private var decoderGen = 0
+    @Volatile private var shownFirst = false
+    private var render: Thread? = null
+
+    /** Counters for the on-screen FPS overlay (read and diffed once a second). */
+    val renderedFrames = AtomicInteger()
+    val receivedBytes = AtomicLong()
+
+    /** Size of the display currently being streamed. */
+    @Volatile var streamW = 0
+        private set
+    @Volatile var streamH = 0
+        private set
+    private var netThread: Thread? = null
+
+    fun start() {
+        netThread = thread(name = "extendx-net") { run() }
+    }
+
+    fun stop() {
+        if (running) {
+            // Tell the computer we're leaving. Over USB there is no "connection closed",
+            // and this also lets the cable's reader finish so the next session can open it.
+            send(6, 0, 0, 0f, 0f)
+            sender.shutdown()
+            try { sender.awaitTermination(300, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+        }
+        running = false
+        pinQueue.offer(CANCEL)   // unblock a pending PIN prompt
+        try { socket?.close() } catch (_: IOException) {}
+        usb?.close()
+        sender.shutdownNow()
+    }
+
+    fun sendTouch(action: Int, slot: Int, x: Float, y: Float) = send(1, action, slot, x, y)
+
+    private fun requestKeyframe() = send(2, 0, 0, 0f, 0f)
+
+    private fun ack() = send(3, 0, 0, 0f, 0f)
+
+    /** Ask the computer to resize the virtual monitor; it answers with a config packet. */
+    fun requestResize(w: Int, h: Int) = send(4, 0, 0, w.toFloat(), h.toFloat())
+
+    /** Ask the computer for a different frame rate (it restarts capture at that rate). */
+    fun requestFps(fps: Int) = send(5, 0, 0, fps.toFloat(), 0f)
+
+    private fun send(type: Int, action: Int, slot: Int, x: Float, y: Float) {
+        if (!running) return
+        val msg = ByteBuffer.allocate(11).order(ByteOrder.BIG_ENDIAN)
+            .put(type.toByte()).put(action.toByte()).put(slot.coerceIn(0, 255).toByte())
+            .putFloat(x).putFloat(y).array()
+        try {
+            sender.execute {
+                try { out?.write(msg) } catch (_: IOException) {}
+            }
+        } catch (_: Exception) { /* executor shut down */ }
+    }
+
+    private fun run() {
+        var error: String? = null
+        try {
+            val input: DataInputStream
+            if (usb != null) {
+                listener.onStatus("Connecting over the USB cable…")
+                input = DataInputStream(BufferedInputStream(usb.input, 1 shl 16))
+                out = usb.output
+            } else {
+                listener.onStatus("Connecting to $host…")
+                val s = Socket()
+                s.tcpNoDelay = true
+                s.receiveBufferSize = 256 shl 10
+                s.connect(InetSocketAddress(host, port), 5000)
+                socket = s
+                input = DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 16))
+                out = s.getOutputStream()
+            }
+
+            val hello = JSONObject()
+                .put("v", 1)
+                .put("name", deviceName)
+                .put("width", screenW)
+                .put("height", screenH)
+                .put("codecs", JSONArray(supportedCodecs()))
+                .put("acks", true)
+                .put("fps", fps)
+                .put("cursor", true) // we draw the cursor ourselves (smooth over still windows)
+                .put("device_id", deviceId)
+                .put("auth", true)
+                .put("heartbeat", true) // ping every second, so the computer notices if we vanish
+            if (usb != null) hello.put("link", "usb")
+            writeLine(hello)
+            if (usb != null) {
+                // Over the cable a greeting can be lost behind leftovers of a killed session.
+                // Saying hello again starts a fresh session on the computer's side.
+                thread(name = "extendx-hello", isDaemon = true) {
+                    repeat(4) {
+                        try { Thread.sleep(2500) } catch (_: InterruptedException) { return@thread }
+                        if (gotGreeting || !running) return@thread
+                        Log.i(TAG, "no greeting over USB yet, saying hello again")
+                        try { sender.execute { try { writeLine(hello) } catch (_: IOException) {} } }
+                        catch (_: Exception) { return@thread }
+                    }
+                }
+            }
+
+            val header = authenticate(input)
+            listener.onStatus(if (usb != null) "Adding display…" else "Adding display on $host…")
+            if (header.has("error")) throw IOException(header.getString("error"))
+            mime = if (header.getString("codec") == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8
+            else MediaFormat.MIMETYPE_VIDEO_AVC
+            startDecoder(header.getInt("width"), header.getInt("height"))
+            thread(name = "extendx-ping", isDaemon = true) {
+                while (running) {
+                    send(7, 0, 0, 0f, 0f)
+                    try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
+                }
+            }
+
+            var frame = ByteArray(1 shl 20)
+            var waitingForKey = false
+            while (running) {
+                val len = input.readInt()
+                val flags = input.readUnsignedByte()
+                val pts = input.readLong()
+                if (len <= 0 || len > (64 shl 20)) throw IOException("corrupt stream")
+                if (frame.size < len) frame = ByteArray(len + (len shr 1))
+                input.readFully(frame, 0, len)
+                receivedBytes.addAndGet(len + 13L)
+
+                // Cursor packets: tiny, never acked, never wait behind video.
+                if ((flags and FLAG_CURSOR) != 0) {
+                    val b = ByteBuffer.wrap(frame, 0, len)
+                    listener.onCursor(b.int, b.int, b.get().toInt() != 0)
+                    continue
+                }
+                if ((flags and FLAG_SPRITE) != 0) {
+                    val b = ByteBuffer.wrap(frame, 0, len)
+                    val hx = b.int
+                    val hy = b.int
+                    val w = b.int
+                    val h = b.int
+                    if (w in 1..512 && h in 1..512 && len >= 16 + w * h * 4) {
+                        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                        bmp.copyPixelsFromBuffer(ByteBuffer.wrap(frame, 16, w * h * 4))
+                        listener.onSprite(hx, hy, bmp)
+                    }
+                    continue
+                }
+                ack()
+
+                if ((flags and FLAG_CONFIG) != 0) {
+                    // The computer resized the display: rebuild the decoder for the new size.
+                    val cfg = JSONObject(String(frame, 0, len, Charsets.UTF_8))
+                    stopDecoder()
+                    startDecoder(cfg.getInt("width"), cfg.getInt("height"))
+                    waitingForKey = true
+                    continue
+                }
+
+                val key = (flags and FLAG_KEYFRAME) != 0
+                if (waitingForKey && !key) continue
+                waitingForKey = false
+
+                val c = codec ?: continue
+                val idx = c.dequeueInputBuffer(200_000)
+                if (idx < 0) { // decoder is behind: drop and resync on next keyframe
+                    waitingForKey = true
+                    requestKeyframe()
+                    continue
+                }
+                val buf = c.getInputBuffer(idx)!!
+                buf.clear()
+                if (len > buf.capacity()) {
+                    c.queueInputBuffer(idx, 0, 0, pts, 0)
+                    waitingForKey = true
+                    requestKeyframe()
+                    continue
+                }
+                buf.put(frame, 0, len)
+                c.queueInputBuffer(idx, 0, len, pts, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            }
+        } catch (e: Exception) {
+            if (running) {
+                Log.w(TAG, "stream ended", e)
+                error = e.message ?: e.javaClass.simpleName
+            }
+        } finally {
+            running = false
+            try { socket?.close() } catch (_: IOException) {}
+            usb?.close()
+            sender.shutdownNow()
+            stopDecoder()
+            listener.onClosed(error)
+        }
+    }
+
+    private fun startDecoder(w: Int, h: Int) {
+        val format = MediaFormat.createVideoFormat(mime, w, h).apply {
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(w * h, 2 shl 20))
+            if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
+            // Vendor low-latency switches (ignored by decoders that don't know them):
+            setInteger("vendor.qti-ext-dec-low-latency.enable", 1)          // Qualcomm
+            setInteger("vendor.qti-ext-dec-picture-order.enable", 1)       // Qualcomm
+            setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)         // Samsung Exynos
+            setInteger("vendor.low-latency.enable", 1)                     // MediaTek / Amlogic
+            setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
+            setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-rdy", -1)
+        }
+        val c = pickDecoder(mime)
+        c.configure(format, surface, null, 0)
+        c.start()
+        codec = c
+        shownFirst = false // report the first frame of every decoder (initial + after resize)
+        streamW = w
+        streamH = h
+        val gen = ++decoderGen
+        render = thread(name = "extendx-render") { renderLoop(c, gen) }
+        listener.onStarted(w, h)
+    }
+
+    private fun stopDecoder() {
+        decoderGen++ // tells the render thread to exit
+        render?.join(500)
+        render = null
+        codec?.let {
+            try { it.stop() } catch (_: Exception) {}
+            try { it.release() } catch (_: Exception) {}
+        }
+        codec = null
+    }
+
+    private fun renderLoop(c: MediaCodec, gen: Int) {
+        val info = MediaCodec.BufferInfo()
+        while (running && gen == decoderGen) {
+            val i = try {
+                c.dequeueOutputBuffer(info, 20_000)
+            } catch (e: IllegalStateException) {
+                break
+            }
+            if (i >= 0) {
+                try {
+                    // If more decoded frames are already waiting, skip straight to the newest one.
+                    var latest = i
+                    while (true) {
+                        val next = try { c.dequeueOutputBuffer(info, 0) } catch (e: IllegalStateException) { -1 }
+                        if (next < 0) break
+                        c.releaseOutputBuffer(latest, false)
+                        latest = next
+                    }
+                    c.releaseOutputBuffer(latest, true) // show immediately
+                } catch (e: IllegalStateException) {
+                    // The surface went away (screen closed) or the decoder was stopped mid-frame:
+                    // CodecException is an IllegalStateException. Just stop rendering.
+                    break
+                }
+                renderedFrames.incrementAndGet()
+                if (!shownFirst) {
+                    shownFirst = true
+                    listener.onFirstFrame()
+                }
+            }
+        }
+    }
+
+    private fun writeLine(obj: JSONObject) {
+        out!!.write((obj.toString() + "\n").toByteArray())
+        out!!.flush()
+    }
+
+    /** Pairing handshake. Returns the stream header that follows it. */
+    private fun authenticate(input: DataInputStream): JSONObject {
+        var hostId = ""
+        var hostName = host.ifEmpty { "your computer" }
+        var first = true
+        while (true) {
+            var line = readLine(input)
+            if (first && usb != null) {
+                // The cable may still hold the tail of an earlier session: skip to the greeting.
+                var skipped = 0
+                var found: String? = greeting(line)
+                while (found == null) {
+                    if (++skipped > 2000) throw IOException("no answer from the computer")
+                    line = readLine(input)
+                    found = greeting(line)
+                }
+                line = found
+            }
+            first = false
+            val msg = JSONObject(line)
+            when (msg.optString("auth")) {
+                "" -> return msg   // the stream header (or an error)
+                "hello" -> {
+                    gotGreeting = true
+                    hostId = msg.optString("host_id")
+                    hostName = msg.optString("host", host)
+                    val key = pairing?.key(hostId)
+                    if (msg.optBoolean("known") && key != null) {
+                        writeLine(JSONObject().put("proof", proof(key, msg.getString("nonce"))))
+                    } else {
+                        if (key != null) pairing?.forget(hostId)   // the computer forgot us
+                        writeLine(JSONObject().put("pair", true))
+                    }
+                }
+                "pin" -> {
+                    listener.onStatus("Pairing with $hostName…")
+                    pinQueue.clear()
+                    listener.onPinRequired(hostName, msg.optInt("tries", 3), msg.optBoolean("wrong"))
+                    val pin = pinQueue.poll(PIN_TIMEOUT_S, TimeUnit.SECONDS)
+                    if (pin == null || pin == CANCEL || !running) {
+                        try { writeLine(JSONObject().put("cancel", true)) } catch (_: IOException) {}
+                        throw IOException("pairing cancelled")
+                    }
+                    writeLine(JSONObject().put("pin", pin))
+                }
+                "paired" -> {
+                    pairing?.saveKey(hostId, msg.getString("key"))
+                    listener.onPaired(hostName)
+                }
+            }
+        }
+    }
+
+    private fun proof(keyHex: String, nonce: String): String {
+        val key = ByteArray(keyHex.length / 2) { keyHex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
+        return mac.doFinal("extendx-auth:$nonce".toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    /** The computer's greeting (a JSON object with "auth") inside [line], or null. */
+    private fun greeting(line: String): String? {
+        if (!line.contains("\"auth\"")) return null
+        var i = line.indexOf('{')
+        while (i >= 0) {
+            try {
+                if (JSONObject(line.substring(i)).has("auth")) return line.substring(i)
+            } catch (_: Exception) {}
+            i = line.indexOf('{', i + 1)
+        }
+        return null
+    }
+
+    private fun readLine(input: DataInputStream): String {
+        val bytes = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b < 0) throw IOException("computer closed the connection")
+            if (b == '\n'.code) break
+            bytes.write(b)
+            if (bytes.size() > 65536) throw IOException("bad header")
+        }
+        return bytes.toString("UTF-8")
+    }
+
+    /** Name of the decoder in use, for the on-screen overlay. */
+    @Volatile var decoderName = ""
+        private set
+
+    /**
+     * Prefer a hardware decoder that advertises the low-latency feature. Many chips ship a
+     * separate one (e.g. MediaTek "c2.mtk.avc.decoder.lowlatency"); createDecoderByType()
+     * returns the regular decoder, which holds a few frames back and adds lag.
+     */
+    private fun pickDecoder(mime: String): MediaCodec {
+        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+            !info.isEncoder && !info.name.endsWith(".secure") &&
+                info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+        }
+        fun lowLatency(info: android.media.MediaCodecInfo) = Build.VERSION.SDK_INT >= 30 &&
+            info.getCapabilitiesForType(mime).isFeatureSupported(
+                android.media.MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+        fun hardware(info: android.media.MediaCodecInfo) =
+            if (Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated else !info.name.startsWith("c2.android")
+        val best = candidates.firstOrNull { lowLatency(it) && hardware(it) }
+            ?: candidates.firstOrNull { hardware(it) }
+            ?: candidates.firstOrNull()
+        Log.i(TAG, "decoder: ${best?.name} (of ${candidates.map { it.name }})")
+        val codec = best?.let { MediaCodec.createByCodecName(it.name) } ?: MediaCodec.createDecoderByType(mime)
+        decoderName = codec.name
+        return codec
+    }
+
+    private fun supportedCodecs(): List<String> {
+        val types = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .filter { !it.isEncoder }
+            .flatMap { it.supportedTypes.map { t -> t.lowercase() } }
+            .toSet()
+        return buildList {
+            if (MediaFormat.MIMETYPE_VIDEO_AVC in types) add("h264")
+            if (MediaFormat.MIMETYPE_VIDEO_VP8 in types) add("vp8")
+        }.ifEmpty { listOf("h264") }
+    }
+
+    companion object {
+        private const val TAG = "ExtendX"
+        private const val CANCEL = "\u0000cancel"
+        private const val PIN_TIMEOUT_S = 115L   // the computer gives up after 120 s
+        private const val FLAG_KEYFRAME = 1
+        private const val FLAG_CONFIG = 2
+        private const val FLAG_CURSOR = 4
+        private const val FLAG_SPRITE = 8
+    }
+}

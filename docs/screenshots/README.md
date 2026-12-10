@@ -1,0 +1,42 @@
+# Screenshot gallery
+
+These images show the desktop and Android apps. Desktop screenshots use simulated events,
+generic device labels, and sample addresses. Their performance counters are illustrative,
+not benchmark results. Android screenshots were captured from the app with the host display
+name set to **My Laptop**. Some images are cropped and scaled; the hero combines two views
+in a decorative frame.
+
+## Desktop
+
+| Waiting for a device | Connected |
+| --- | --- |
+| ![Waiting](desktop-waiting.png) | ![Connected](desktop-connected.png) |
+
+| Pairing PIN | USB approval |
+| --- | --- |
+| ![PIN shown on the computer](desktop-pin.png) | ![Approve a USB display](desktop-usb-prompt.png) |
+
+## Android
+
+| Computer list | Connection instructions |
+| --- | --- |
+| ![USB and Wi-Fi connection options](android-start.png) | ![Android setup instructions](android-setup.png) |
+
+<img src="android-pin.png" width="350" alt="Six-digit PIN keypad for My Laptop">
+
+![Extended display](android-display.jpg)
+
+![Resolution and frame-rate controls](android-menu.jpg)
+
+## Image credits and licenses
+
+The wallpaper visible in `android-display.jpg`, `android-menu.jpg`, and `hero.png` is
+**Big Dipper**, by **Hajime Mizuno (mizuno-as)**, from Ubuntu's `ubuntu-wallpapers` collection
+(`mizuno-as-Big_Dipper.jpg`). It is listed under **CC BY-SA 4.0** in the installed
+`ubuntu-wallpapers-resolute` package's `/usr/share/doc/ubuntu-wallpapers-resolute/copyright`.
+See the [Ubuntu wallpaper source](https://launchpad.net/ubuntu/+source/ubuntu-wallpapers)
+and the [CC BY-SA 4.0 license](https://creativecommons.org/licenses/by-sa/4.0/).
+
+Those three images are distributed under **CC BY-SA 4.0**, including the cropping, scaling,
+and hero composition. The remaining app screenshots are distributed under the project's
+[GPL-3.0-or-later license](../../LICENSE). No endorsement by the wallpaper author is implied.

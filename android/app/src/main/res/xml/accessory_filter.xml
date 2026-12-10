@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The ExtendX computer app switches the device into accessory mode with these strings. -->
+<resources>
+    <usb-accessory manufacturer="ExtendX" model="ExtendX Display" />
+</resources>

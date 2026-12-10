@@ -1,0 +1,12 @@
+[Unit]
+Description=ExtendX host (Android device as an extended monitor)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/extendx run
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

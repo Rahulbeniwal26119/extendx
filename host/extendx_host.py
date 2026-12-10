@@ -1,0 +1,1369 @@
+#!/usr/bin/python3
+"""ExtendX host — make an Android device a real extended monitor for GNOME (Wayland).
+
+How it works
+  1. The Android app connects (Wi-Fi, Ethernet or USB tethering) and sends its screen size.
+  2. We ask Mutter (GNOME's compositor) for a *virtual monitor* of that size via its
+     ScreenCast D-Bus API (RecordVirtual). GNOME treats it like a plugged-in display.
+  3. The monitor's pixels arrive through PipeWire, get hardware-encoded (NVENC / VA-API,
+     falling back to software) and are streamed to the phone over TCP.
+  4. Touches from the phone come back and are injected with Mutter's RemoteDesktop API.
+  5. When the phone disconnects, the virtual monitor is removed ("unplugged").
+
+Run with the *system* python (needs python3-gi + GStreamer), not a virtualenv:
+    /usr/bin/python3 extendx_host.py
+"""
+import argparse
+import collections
+import hmac
+import json
+import os
+import secrets
+import queue
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gio, GLib, Gst  # noqa: E402
+
+MAGIC = "EXTENDX1"
+DEFAULT_PORT = 7860
+DISCOVERY_PORT = 7861
+
+SC_BUS, SC_PATH = "org.gnome.Mutter.ScreenCast", "/org/gnome/Mutter/ScreenCast"
+SC_IFACE, SC_SESSION, SC_STREAM = SC_BUS, SC_BUS + ".Session", SC_BUS + ".Stream"
+RD_BUS, RD_PATH = "org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop"
+RD_IFACE, RD_SESSION = RD_BUS, RD_BUS + ".Session"
+
+# Input messages from the client: type(u8) action(u8) slot(u8) x(f32) y(f32), x/y normalised 0..1
+INPUT_FMT = ">BBBff"
+INPUT_LEN = struct.calcsize(INPUT_FMT)
+TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP = 0, 1, 2
+
+# Frame header sent to the client: length(u32) flags(u8) pts_us(u64)
+FRAME_HDR = ">IBQ"
+FLAG_KEYFRAME = 1
+FLAG_CONFIG = 2   # payload is JSON {"codec","width","height"}: stream size changed
+FLAG_CURSOR = 4   # payload: i32 x, i32 y, u8 visible (hotspot position in stream pixels)
+FLAG_SPRITE = 8   # payload: i32 hot_x, i32 hot_y, u32 w, u32 h, RGBA pixels
+# Cursor packets bypass flow control and are not acked: they're tiny and must never wait
+# behind video.
+
+HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture", "extendx-capture")
+
+# GNOME needs a moment after removing a virtual monitor before a new one streams reliably
+# (a new one created mid-reconfiguration may deliver no frames). Sessions wait for this.
+_monitor_gate = threading.Condition()
+_monitor_state = {"pending": 0, "removed_at": 0.0}
+MONITOR_SETTLE = 1.0
+
+
+def wait_for_monitor_teardowns(limit=5.0):
+    end = time.monotonic() + limit
+    with _monitor_gate:
+        while _monitor_state["pending"] > 0 and time.monotonic() < end:
+            _monitor_gate.wait(0.1)
+        settle = _monitor_state["removed_at"] + MONITOR_SETTLE - time.monotonic()
+    if settle > 0:
+        time.sleep(settle)
+
+
+ACK_TIMEOUT = 8.0  # seconds without a frame ack before the device counts as gone
+HEARTBEAT_TIMEOUT = 5.0  # seconds of silence from a heartbeat-sending device before it counts as gone
+MSG_TOUCH, MSG_KEYFRAME, MSG_ACK, MSG_RESIZE, MSG_FPS, MSG_BYE, MSG_PING = 1, 2, 3, 4, 5, 6, 7  # resize: x=w y=h; fps: x
+# Frames sent but not yet acknowledged by the phone. Bounding this keeps latency low:
+# a slow link drops frames instead of piling them up in socket buffers (bufferbloat).
+MAX_INFLIGHT = 3
+# Encoders whose output we can pin to constrained-baseline H.264. Baseline has no frame
+# reordering, so phone decoders show each frame immediately instead of holding a few back.
+BASELINE_OK = {"nvh264enc", "nvcudah264enc", "nvautogpuh264enc", "openh264enc"}
+
+
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "extendx")
+TRUSTED_FILE = os.path.join(CONFIG_DIR, "trusted.json")   # paired devices (shared with the app)
+HOST_ID_FILE = os.path.join(CONFIG_DIR, "host_id")
+USB_FILE = os.path.join(CONFIG_DIR, "usb.json")   # {"allow": [serials], "ignore": [serials]}
+USB_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "usb", "extendx-usb")
+PIN_TRIES = 3
+PIN_TIMEOUT = 120
+_pairing_lock = threading.Lock()  # one pairing at a time
+_pairing_session = None           # the session waiting for a PIN (the app may deny it)
+
+
+def _write_private(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"   # unique: sessions run in parallel
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def load_trusted():
+    try:
+        with open(TRUSTED_FILE) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_trusted(data):
+    _write_private(TRUSTED_FILE, json.dumps(data, indent=2))
+
+
+_NAME = {"value": ""}
+
+
+def computer_name():
+    """Name shown on devices: --name / EXTENDX_NAME, else the hostname."""
+    return _NAME["value"] or os.environ.get("EXTENDX_NAME") or socket.gethostname()
+
+
+_host_id_lock = threading.Lock()
+
+
+def host_id():
+    """A random id for this computer, so the app keeps one key per computer."""
+    with _host_id_lock:   # two first connections at once must not create two ids
+        return _host_id()
+
+
+def _host_id():
+    try:
+        with open(HOST_ID_FILE) as f:
+            hid = f.read().strip()
+        if hid:
+            return hid
+    except OSError:
+        pass
+    hid = secrets.token_hex(8)
+    _write_private(HOST_ID_FILE, hid)
+    return hid
+
+
+def auth_proof(key_hex, nonce):
+    return hmac.new(bytes.fromhex(key_hex), ("extendx-auth:" + nonce).encode(), "sha256").hexdigest()
+
+
+EVENTS = False          # --events: JSON status lines on stdout for the desktop app
+_event_lock = threading.Lock()
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True, file=sys.stderr if EVENTS else sys.stdout)
+
+
+def event(kind, **data):
+    """One JSON line per state change, for the desktop app (only with --events)."""
+    if EVENTS:
+        with _event_lock:
+            print(json.dumps({"event": kind, **data}), flush=True)
+
+
+# --------------------------------------------------------------------------- D-Bus helpers
+class Mutter:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+    def call(self, dest, path, iface, method, args=None, rtype=None):
+        return self.bus.call_sync(
+            dest, path, iface, method, args,
+            GLib.VariantType(rtype) if rtype else None,
+            Gio.DBusCallFlags.NONE, 5000, None,
+        )
+
+    def get_prop(self, dest, path, iface, name):
+        res = self.call(dest, path, "org.freedesktop.DBus.Properties", "Get",
+                        GLib.Variant("(ss)", (iface, name)), "(v)")
+        return res.unpack()[0]
+
+
+class VirtualMonitor:
+    """One Mutter virtual monitor (+ optional remote-desktop session for input)."""
+
+    CURSOR_HIDDEN, CURSOR_EMBEDDED, CURSOR_METADATA = 0, 1, 2
+
+    def __init__(self, mutter: Mutter, want_input=True, cursor_mode=1):
+        self.m = mutter
+        self.want_input = want_input
+        self.cursor_mode = cursor_mode
+        self.rd_path = self.sc_path = self.stream_path = None
+        self.node_id = None
+        self._sub = None
+        self._started = False
+
+    def start(self, timeout=8.0) -> int:
+        props = {}
+        if self.want_input:
+            try:
+                self.rd_path = self.m.call(RD_BUS, RD_PATH, RD_IFACE, "CreateSession", None, "(o)")[0]
+                sid = self.m.get_prop(RD_BUS, self.rd_path, RD_SESSION, "SessionId")
+                props["remote-desktop-session-id"] = GLib.Variant("s", sid)
+            except GLib.Error as e:
+                log("! touch input unavailable (RemoteDesktop):", e.message)
+                self.rd_path = None
+
+        self.sc_path = self.m.call(SC_BUS, SC_PATH, SC_IFACE, "CreateSession",
+                                   GLib.Variant("(a{sv})", (props,)), "(o)")[0]
+        self.stream_path = self.m.call(
+            SC_BUS, self.sc_path, SC_SESSION, "RecordVirtual",
+            GLib.Variant("(a{sv})", ({
+                # 1 = cursor drawn into the picture; 2 = sent separately as metadata
+                "cursor-mode": GLib.Variant("u", self.cursor_mode),
+                "is-platform": GLib.Variant("b", True),  # behave like a real monitor
+            },)), "(o)")[0]
+
+        got = threading.Event()
+
+        def on_added(_conn, _sender, _path, _iface, _sig, params, *_):
+            self.node_id = params.unpack()[0]
+            got.set()
+
+        self._sub = self.m.bus.signal_subscribe(
+            SC_BUS, SC_STREAM, "PipeWireStreamAdded", self.stream_path, None,
+            Gio.DBusSignalFlags.NONE, on_added)
+
+        if self.rd_path:
+            self.m.call(RD_BUS, self.rd_path, RD_SESSION, "Start")
+        else:
+            self.m.call(SC_BUS, self.sc_path, SC_SESSION, "Start")
+        self._started = True
+
+        if not got.wait(timeout):
+            raise RuntimeError("GNOME did not create the virtual monitor stream")
+        return self.node_id
+
+    def stop(self):
+        if self._sub is not None:
+            self.m.bus.signal_unsubscribe(self._sub)
+            self._sub = None
+        if not self._started:
+            return
+        self._started = False
+        try:
+            if self.rd_path:
+                self.m.call(RD_BUS, self.rd_path, RD_SESSION, "Stop")
+            else:
+                self.m.call(SC_BUS, self.sc_path, SC_SESSION, "Stop")
+        except GLib.Error:
+            pass  # already gone
+
+    # --- input (stream-pixel coordinates)
+    def _rd(self, method, sig, args):
+        if not self.rd_path:
+            return
+        self.m.bus.call(RD_BUS, self.rd_path, RD_SESSION, method,
+                        GLib.Variant(sig, args), None, Gio.DBusCallFlags.NONE, 1000, None, None)
+
+    def touch(self, action, slot, x, y):
+        if action == TOUCH_DOWN:
+            self._rd("NotifyTouchDown", "(sudd)", (self.stream_path, slot, x, y))
+        elif action == TOUCH_MOVE:
+            self._rd("NotifyTouchMotion", "(sudd)", (self.stream_path, slot, x, y))
+        elif action == TOUCH_UP:
+            self._rd("NotifyTouchUp", "(u)", (slot,))
+
+
+# --------------------------------------------------------------------------- encoders
+def _set(el, **props):
+    for k, v in props.items():
+        k = k.replace("_", "-")
+        if el.find_property(k) is None:
+            continue
+        if isinstance(v, str):
+            Gst.util_set_object_arg(el, k, v)
+        else:
+            el.set_property(k, v)
+
+
+def make_encoder(name, fps, kbps):
+    """Return (codec, encoder element, parser element or None) configured for low latency."""
+    gop = fps * 2
+    el = Gst.ElementFactory.make(name, None)
+    if el is None:
+        return None
+    if name == "nvh264enc":
+        # "hp" (high performance) uses noticeably less GPU time than "hq" for desktop content
+        _set(el, preset="low-latency-hp", rc_mode="cbr", bitrate=kbps, gop_size=gop,
+             zerolatency=True, bframes=0, rc_lookahead=0)
+    elif name in ("nvcudah264enc", "nvautogpuh264enc"):
+        _set(el, preset="p1", tune="ultra-low-latency", rc_mode="cbr", bitrate=kbps,
+             gop_size=gop, b_frames=0, rc_lookahead=0)
+    elif name in ("vah264enc", "vah264lpenc"):
+        _set(el, rate_control="cbr", bitrate=kbps, key_int_max=gop, b_frames=0, target_usage=7)
+    elif name == "x264enc":
+        # "superfast", not "ultrafast": ultrafast switches off CABAC, deblocking and most
+        # analysis, which smears desktop text badly. No B-frames (zerolatency), so High
+        # profile adds no reordering delay.
+        _set(el, tune="zerolatency", speed_preset="superfast", bitrate=kbps,
+             key_int_max=gop, bframes=0, threads=0)
+    elif name == "openh264enc":
+        _set(el, bitrate=kbps * 1000, complexity="low", rate_control="bitrate", gop_size=gop)
+    elif name == "vp8enc":
+        _set(el, deadline=1, cpu_used=16, end_usage="cbr", target_bitrate=kbps * 1000,
+             keyframe_max_dist=gop, lag_in_frames=0, threads=8, error_resilient="default")
+        return "vp8", el, None
+
+    parse = Gst.ElementFactory.make("h264parse", None)
+    if parse is None:
+        return None
+    parse.set_property("config-interval", -1)  # SPS/PPS before every keyframe
+    return "h264", el, parse
+
+
+# Order matters for heat and power, not just speed:
+#  - vah264*: built-in Radeon/Intel graphics (VA-API). Cheapest, but only exists when the
+#    laptop's integrated GPU is enabled (hybrid GPU mode).
+#  - x264enc: CPU. Costs ~1.3 cores while the screen changes and ~nothing when still.
+#  - nvh264enc: NVENC. An open NVENC session pins the NVIDIA GPU at P0 (~11 W vs ~3.4 W
+#    idle on an RTX 3050) for as long as a client is connected, even on a still desktop.
+#    Use it (--encoder nvh264enc) only for video/animation-heavy use.
+ENCODER_ORDER = ["vah264lpenc", "vah264enc", "x264enc", "nvh264enc", "nvcudah264enc",
+                 "openh264enc", "vp8enc"]
+
+
+def available_encoders(client_codecs):
+    out = []
+    for n in ENCODER_ORDER:
+        codec = "vp8" if n == "vp8enc" else "h264"
+        if codec in client_codecs and Gst.ElementFactory.find(n) is not None:
+            out.append(n)
+    return out
+
+
+def encoder_launch(name, fps, kbps):
+    """GStreamer fragment (raw video in, encoded out) for the native helper -> (str, codec)."""
+    gop = fps * 2
+    h264_out = "h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
+    if name == "x264enc":
+        return (f"videoconvert n-threads=4 ! video/x-raw,format=I420 ! x264enc tune=zerolatency "
+                f"speed-preset=superfast bitrate={kbps} key-int-max={gop} bframes=0 threads=0 ! "
+                f"{h264_out}", "h264")
+    if name == "nvh264enc":
+        return (f"videoconvert n-threads=4 ! video/x-raw,format=NV12 ! nvh264enc preset=low-latency-hp "
+                f"rc-mode=cbr bitrate={kbps} gop-size={gop} zerolatency=true bframes=0 ! "
+                f"video/x-h264,profile=constrained-baseline ! {h264_out}", "h264")
+    if name in ("vah264enc", "vah264lpenc"):
+        return (f"videoconvert n-threads=4 ! video/x-raw,format=NV12 ! {name} rate-control=cbr "
+                f"bitrate={kbps} key-int-max={gop} b-frames=0 target-usage=7 ! {h264_out}", "h264")
+    if name == "openh264enc":
+        return (f"videoconvert ! video/x-raw,format=I420 ! openh264enc bitrate={kbps * 1000} "
+                f"complexity=low gop-size={gop} ! video/x-h264,profile=constrained-baseline ! {h264_out}", "h264")
+    if name == "vp8enc":
+        return (f"videoconvert ! video/x-raw,format=I420 ! vp8enc deadline=1 cpu-used=16 end-usage=cbr "
+                f"target-bitrate={kbps * 1000} keyframe-max-dist={gop} lag-in-frames=0 threads=8 "
+                f"error-resilient=default", "vp8")
+    return None
+
+
+class NativePipeline:
+    """Runs capture/extendx-capture for one stream size. Looks enough like a Gst.Pipeline
+    (set_state / get_bus().remove_signal_watch()) for the session's rebuild/teardown code."""
+
+    def __init__(self, session, node, w, h, fps, launch):
+        self.s = session
+        self.argv = [HELPER, "--node", str(node), "--width", str(w), "--height", str(h),
+                     "--fps", str(fps), "--encode", launch]
+        self.size = (w, h)
+        self.proc = None
+        self.stopped = False
+
+    def set_state(self, state):
+        if state == Gst.State.PLAYING and self.proc is None:
+            self.proc = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE)  # buffered: read(n) returns n bytes
+            threading.Thread(target=self._reader, daemon=True).start()
+            threading.Thread(target=self._stderr, daemon=True).start()
+        elif state == Gst.State.NULL and self.proc is not None and not self.stopped:
+            self.stopped = True
+            try:
+                self.proc.stdin.close()      # helper exits on stdin EOF
+                self.proc.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                self.proc.kill()
+        return Gst.StateChangeReturn.SUCCESS
+
+    def get_bus(self):
+        return self
+
+    def remove_signal_watch(self):
+        pass
+
+    def keyframe(self):
+        try:
+            self.proc.stdin.write(b"K")
+            self.proc.stdin.flush()
+        except (OSError, AttributeError, ValueError):
+            pass
+
+    def _stderr(self):
+        for line in self.proc.stderr:
+            line = line.decode(errors="replace").strip()
+            if line and not line.startswith("extendx-capture: stream "):
+                log("  [capture]", line)
+
+    def _reader(self):
+        out = self.proc.stdout
+        try:
+            while True:
+                hdr = out.read(5)
+                if len(hdr) < 5:
+                    break
+                typ, length = struct.unpack("<BI", hdr)
+                data = out.read(length) if length else b""
+                if len(data) < length:
+                    break
+                if typ == 1:
+                    pts = struct.unpack_from("<Q", data, 1)[0]
+                    self.s._deliver(bool(data[0] & 1), pts, data[9:], self.size)
+                elif typ == 2:
+                    self.s._send_cursor(*struct.unpack("<iiB", data))
+                elif typ == 3:
+                    self.s._send_sprite(*struct.unpack_from("<iiII", data), data[16:])
+                elif typ == 4:
+                    self.size = struct.unpack("<II", data)
+                elif typ == 5:
+                    g, e, c = struct.unpack("<III", data)
+                    self.s.helper_stats = (self.s.helper_stats[0] + g, self.s.helper_stats[1] + e,
+                                           self.s.helper_stats[2] + c, max(self.s.helper_stats[3], g))
+        except (OSError, ValueError):
+            pass
+        if not self.stopped:
+            try:
+                rc = self.proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                rc = "still running"
+            log(f"  [capture] helper stopped (exit {rc})")
+            self.s._native_died()
+
+
+# --------------------------------------------------------------------------- one client session
+class ClientSession:
+    def __init__(self, sock, addr, mutter, args):
+        self.sock, self.addr, self.m, self.args = sock, addr, mutter, args
+        self.on_ready = None
+        self.device_id = None
+        self.monitor = None
+        self.pipeline = None
+        self.sink = None
+        self.alive = True
+        self.out_q = queue.Queue(maxsize=2)
+        self.need_key = True
+        self.acks = False
+        self.inflight = 0
+        self.cv = threading.Condition()
+        self.stats = {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
+        self.size = (0, 0)          # current monitor size (what touches map to)
+        self.codec = None
+        self.src_caps = None        # capsfilter that decides the virtual monitor size
+        self.node = None            # PipeWire node of the virtual monitor
+        self.enc_name = None
+        self.want_size = (0, 0)
+        self.pipe_lock = threading.RLock()
+        self.capture = "shm"
+        self.cursor_ok = False      # client draws the cursor itself (native capture)
+        self.fps = 60               # what the device asked for, capped by --fps
+        self.helper_stats = (0, 0, 0, 0)  # GNOME frames, encoded, cursor updates, best 1-s GNOME fps
+        self.send_lock = threading.Lock()
+        self.header_sent = False
+        self.last_sprite = None     # sent again right after the header
+        self.last_cursor = None
+        self.awaiting_first = False   # set after a (re)build until its first frame arrives
+        self.last_sample = time.monotonic()
+        self.last_rx = time.monotonic()
+        self.heartbeat = False
+        self.enc_in = collections.deque(maxlen=16)  # encoder input times, for latency stats
+        self.failed = threading.Event()
+        self.first_frame = threading.Event()
+
+    # client -> host: one JSON line
+    def _read_hello(self):
+        buf = b""
+        while b"\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("client closed during hello")
+            buf += chunk
+            if len(buf) > 65536:
+                raise ValueError("hello too large")
+        line, rest = buf.split(b"\n", 1)
+        return json.loads(line), rest
+
+    def _send_line(self, obj):
+        self.sock.sendall((json.dumps(obj) + "\n").encode())
+
+    def _read_line(self, buf, timeout):
+        """Next JSON line from the device, reusing bytes already read. -> (obj, rest)"""
+        deadline = time.time() + timeout
+        while b"\n" not in buf:
+            left = deadline - time.time()
+            if left <= 0:
+                raise TimeoutError("device took too long to answer")
+            self.sock.settimeout(left)
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("device closed the connection")
+            buf += chunk
+            if len(buf) > 65536:
+                raise ValueError("message too large")
+        line, rest = buf.split(b"\n", 1)
+        return json.loads(line), rest
+
+    def _authenticate(self, hello, buf):
+        """Paired devices prove they hold their key; new ones must enter the PIN shown here."""
+        global _pairing_session
+        if self.args.no_pairing:
+            return buf
+        dev = str(hello.get("device_id") or "")[:64]
+        name = str(hello.get("name", "device"))[:64]
+        if not dev or not hello.get("auth"):
+            raise RuntimeError("This ExtendX app is too old. Update it to connect.")
+        trusted = load_trusted()
+        nonce = secrets.token_hex(16)
+        known = dev in trusted
+        self._send_line({"v": 1, "auth": "hello", "host_id": host_id(), "host": computer_name(),
+                         "nonce": nonce, "known": known})
+        msg, buf = self._read_line(buf, 15)
+        if known and isinstance(msg.get("proof"), str):
+            if hmac.compare_digest(auth_proof(trusted[dev]["key"], nonce), msg["proof"]):
+                trusted[dev]["last_seen"] = int(time.time())
+                save_trusted(trusted)
+                self.device_id = dev
+                return buf
+            log(f"! {name} ({self.addr[0]}) sent a wrong key, asking for a PIN")
+
+        if not _pairing_lock.acquire(blocking=False):
+            raise RuntimeError("Another device is pairing right now. Try again in a minute.")
+        try:
+            _pairing_session = self
+            pin = f"{secrets.randbelow(10 ** 6):06d}"
+            log(f"  PAIRING {name} ({self.addr[0]}): enter PIN {pin} on the device")
+            event("pair_request", name=name, address=self.addr[0], pin=pin, device_id=dev)
+            tries = PIN_TRIES
+            self._send_line({"v": 1, "auth": "pin", "tries": tries})
+            deadline = time.time() + PIN_TIMEOUT
+            while True:
+                msg, buf = self._read_line(buf, max(1, deadline - time.time()))
+                if msg.get("cancel"):
+                    raise RuntimeError("pairing cancelled on the device")
+                if hmac.compare_digest(str(msg.get("pin", "")), pin):
+                    break
+                tries -= 1
+                if tries <= 0:
+                    raise RuntimeError("wrong PIN, pairing failed")
+                self._send_line({"v": 1, "auth": "pin", "tries": tries, "wrong": True})
+            key = secrets.token_hex(32)
+            trusted = load_trusted()
+            trusted[dev] = {"name": name, "key": key, "added": int(time.time()),
+                            "last_seen": int(time.time())}
+            save_trusted(trusted)
+            self._send_line({"v": 1, "auth": "paired", "key": key})
+            log(f"  paired with {name}")
+            event("pair_done", ok=True, name=name, device_id=dev)
+            self.device_id = dev
+            return buf
+        except Exception as e:
+            event("pair_done", ok=False, name=name, device_id=dev, message=str(e))
+            raise
+        finally:
+            _pairing_session = None
+            _pairing_lock.release()
+
+    def _choose_size(self, w, h):
+        w, h = max(w, h), min(w, h)            # monitors are landscape
+        cap = self.args.max_width
+        if w > cap:
+            h = round(h * cap / w)
+            w = cap
+        return w - (w % 2), h - (h % 2)
+
+    def _build_pipeline(self, node, enc_name, w, h, capture="shm"):
+        fps, kbps = self.fps, self.kbps()
+        if capture == "native":
+            made = encoder_launch(enc_name, fps, kbps)
+            if made is None:
+                return None
+            launch, codec = made
+            self.sink = None
+            return codec, NativePipeline(self, node, w, h, fps, launch)
+        made = make_encoder(enc_name, fps, kbps)
+        if made is None:
+            return None
+        codec, enc, parse = made
+        p = Gst.Pipeline.new("extendx")
+        src = Gst.ElementFactory.make("pipewiresrc", None)
+        # Mutter gives a node *id*; "path" takes ids ("target-object" wants a serial/name).
+        src.set_property("path", str(node))
+        caps = Gst.ElementFactory.make("capsfilter", None)
+        if capture == "dmabuf":
+            # GPU path. GNOME blits the monitor into a GPU buffer and moves on; the
+            # RGB->NV12 conversion and the copy to RAM happen here, in our process, on
+            # the GPU. The "shm" path instead makes GNOME repaint the monitor a second
+            # time and read it back synchronously in its own main loop, which stalls the
+            # compositor and makes the cursor on the *main* screen stutter.
+            # No keepalive here: it would pin one of GNOME's buffers (see "shm" note).
+            _set(src, do_timestamp=True)
+            caps.set_property("caps", Gst.Caps.from_string(
+                f"video/x-raw(memory:DMABuf),width={w},height={h},max-framerate={fps}/1"))
+            front = [src, caps]
+            for name, props in (("glupload", {}), ("glcolorconvert", {})):
+                front.append(Gst.ElementFactory.make(name, None))
+            glcaps = Gst.ElementFactory.make("capsfilter", None)
+            glcaps.set_property("caps", Gst.Caps.from_string("video/x-raw(memory:GLMemory),format=NV12"))
+            down = Gst.ElementFactory.make("gldownload", None)
+            syscaps = Gst.ElementFactory.make("capsfilter", None)
+            syscaps.set_property("caps", Gst.Caps.from_string("video/x-raw,format=NV12"))
+            front += [glcaps, down, syscaps]
+        else:
+            # Memory path (fallback). use-bufferpool=false copies each frame out and hands
+            # GNOME's buffer straight back: GNOME only repaints a virtual monitor when the
+            # consumer has a free buffer ("passive frame clock").
+            # Re-send the last frame every 250 ms as a safety net for decoders that hold a
+            # frame back; every re-send is a full encode, so it's kept infrequent.
+            _set(src, do_timestamp=True, keepalive_time=250, use_bufferpool=False)
+            caps.set_property("caps", Gst.Caps.from_string(
+                f"video/x-raw,width={w},height={h},max-framerate={fps}/1"))
+            front = [src, caps]
+        self.src_caps = caps
+        enc.get_static_pad("sink").add_probe(
+            Gst.PadProbeType.BUFFER, lambda *_: (self.enc_in.append(time.monotonic()), Gst.PadProbeReturn.OK)[1])
+        q = Gst.ElementFactory.make("queue", None)
+        _set(q, max_size_buffers=1, leaky="downstream")
+        conv = Gst.ElementFactory.make("videoconvert", None)
+        _set(conv, n_threads=4)
+        sink = Gst.ElementFactory.make("appsink", None)
+        _set(sink, emit_signals=True, sync=False, max_buffers=2, drop=False)
+        # Pin 4:2:0 input. Left alone, videoconvert hands x264 Y444 (to keep BGRx chroma)
+        # and x264 emits High 4:4:4, which Android hardware decoders can't play.
+        fmt = Gst.ElementFactory.make("capsfilter", None)
+        pix = "I420" if enc_name in ("x264enc", "openh264enc", "vp8enc") else "NV12"
+        fmt.set_property("caps", Gst.Caps.from_string(f"video/x-raw,format={pix}"))
+        chain = front + [q, conv, fmt, enc]
+        if codec == "h264" and enc_name in BASELINE_OK:
+            prof = Gst.ElementFactory.make("capsfilter", None)
+            prof.set_property("caps", Gst.Caps.from_string("video/x-h264,profile=constrained-baseline"))
+            chain.append(prof)
+        if parse:
+            chain.append(parse)
+        if codec == "h264":
+            out_caps = Gst.ElementFactory.make("capsfilter", None)
+            out_caps.set_property("caps", Gst.Caps.from_string(
+                "video/x-h264,stream-format=byte-stream,alignment=au"))
+            chain.append(out_caps)
+        chain.append(sink)
+        for e in chain:
+            p.add(e)
+        for a, b in zip(chain, chain[1:]):
+            if not a.link(b):
+                log(f"! could not link {a.get_name()} -> {b.get_name()}")
+                return None
+        sink.connect("new-sample", self._on_sample)
+        bus = p.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::error", self._on_error)
+        self.sink = sink
+        return codec, p
+
+    def _on_error(self, _bus, msg):
+        err, dbg = msg.parse_error()
+        log("! pipeline error:", err.message)
+        self.failed.set()
+        if self.first_frame.is_set() and self.alive:
+            # let the watchdog-style rebuild recover instead of dropping the client
+            threading.Thread(target=self._rebuild, args=self.want_size, daemon=True).start()
+
+    def _on_sample(self, sink):
+        sample = sink.emit("pull-sample")
+        if sample is None:
+            return Gst.FlowReturn.ERROR
+        buf = sample.get_buffer()
+        self.last_sample = time.monotonic()
+        self.awaiting_first = False
+        key = not buf.has_flags(Gst.BufferFlags.DELTA_UNIT)
+        if self.need_key and not key:
+            return Gst.FlowReturn.OK           # wait for a keyframe after a drop
+        ok, info = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            return Gst.FlowReturn.OK
+        data = bytes(info.data)
+        buf.unmap(info)
+        pts = buf.pts if buf.pts != Gst.CLOCK_TIME_NONE else time.monotonic_ns()
+        if self.enc_in:  # encoders here are 1-in-1-out (zero latency), so FIFO matches
+            self.stats["lat"] += (time.monotonic() - self.enc_in.popleft()) * 1000
+            self.stats["n"] += 1
+        st = sample.get_caps().get_structure(0)
+        size = (st.get_value("width"), st.get_value("height"))
+        try:
+            self.out_q.put_nowait((key, pts // 1000, data, size))
+            self.need_key = False
+            self.first_frame.set()
+        except queue.Full:
+            # network can't keep up: drop, ask the encoder for a fresh keyframe
+            self.stats["dropped"] += 1
+            self.need_key = True
+            self._request_keyframe()
+        return Gst.FlowReturn.OK
+
+    def _deliver(self, key, pts_us, data, size):
+        """Encoded frame from the native helper (same path as _on_sample)."""
+        self.last_sample = time.monotonic()
+        self.awaiting_first = False
+        if self.need_key and not key:
+            return
+        try:
+            self.out_q.put_nowait((key, pts_us, data, size))
+            self.need_key = False
+            self.first_frame.set()
+        except queue.Full:
+            self.stats["dropped"] += 1
+            self.need_key = True
+            self._request_keyframe()
+
+    def _native_died(self):
+        log("! capture helper exited")
+        self.failed.set()
+        if self.first_frame.is_set() and self.alive:
+            threading.Thread(target=self._rebuild, args=self.want_size, daemon=True).start()
+
+    def _send_unacked(self, payload, flags):
+        if not self.header_sent or not self.alive:
+            return
+        try:
+            with self.send_lock:
+                self.sock.sendall(struct.pack(FRAME_HDR, len(payload), flags, 0) + payload)
+        except OSError:
+            pass
+
+    def _send_cursor(self, x, y, visible):
+        self.last_cursor = (x, y, visible)
+        self._send_unacked(struct.pack(">iiB", x, y, visible), FLAG_CURSOR)
+
+    def _send_sprite(self, hx, hy, w, h, rgba):
+        self.last_sprite = struct.pack(">iiII", hx, hy, w, h) + rgba
+        self._send_unacked(self.last_sprite, FLAG_SPRITE)
+
+    def _request_keyframe(self):
+        if isinstance(self.pipeline, NativePipeline):
+            self.pipeline.keyframe()
+            return
+        if self.sink is not None:
+            # same event GstVideo's force_key_unit helper builds (avoids needing GstVideo typelib)
+            st = Gst.Structure.new_from_string("GstForceKeyUnit, all-headers=(boolean)true, count=(uint)0")
+            self.sink.send_event(Gst.Event.new_custom(Gst.EventType.CUSTOM_UPSTREAM, st))
+
+    def _send_packet(self, data, flags, pts):
+        if self.acks:
+            with self.cv:
+                waited = time.monotonic()
+                while self.alive and self.inflight >= max(MAX_INFLIGHT, self.fps // 30):
+                    self.cv.wait(0.5)
+                    # No acks for this long: the app is gone. Over a USB cable nothing else
+                    # tells us (no TCP reset), and the virtual monitor must not linger.
+                    if time.monotonic() - waited > ACK_TIMEOUT:
+                        raise OSError("device stopped responding")
+                self.inflight += 1
+        with self.send_lock:
+            self.sock.sendall(struct.pack(FRAME_HDR, len(data), flags, pts) + data)
+
+    def _sender(self):
+        sent_size = self.size
+        try:
+            while self.alive:
+                try:
+                    key, pts, data, size = self.out_q.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                if size != sent_size:
+                    cfg = json.dumps({"codec": self.codec, "width": size[0], "height": size[1]}).encode()
+                    self._send_packet(cfg, FLAG_CONFIG, 0)
+                    sent_size = self.size = size
+                    log(f"  display resized to {size[0]}x{size[1]}")
+                    event("resized", width=size[0], height=size[1])
+                self._send_packet(data, FLAG_KEYFRAME if key else 0, pts)
+                self.stats["sent"] += 1
+                self.stats["bytes"] += len(data)
+        except OSError:
+            pass
+        self.close()
+
+    def _stats_loop(self):
+        period = 2 if EVENTS else 5
+        while self.alive:
+            time.sleep(period)
+            st = self.stats
+            event("stats", fps=round(st["sent"] / period), mbit=round(st["bytes"] * 8 / period / 1e6, 1),
+                  dropped=st["dropped"])
+            if not self.args.stats:
+                self.stats = {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
+                self.helper_stats = (0, 0, 0, 0)
+                continue
+            lat = st["lat"] / st["n"] if st["n"] else 0
+            hs, self.helper_stats = self.helper_stats, (0, 0, 0, 0)
+            native = (f"  | GNOME {hs[0] / period:.0f} fps (peak {hs[3]}), encoded {hs[1] / period:.0f} fps, "
+                      f"cursor {hs[2] / period:.0f}/s") if self.capture == "native" else ""
+            log(f"  {st['sent'] / period:.0f} fps  {st['bytes'] * 8 / period / 1e6:.1f} Mbit/s  "
+                f"dropped {st['dropped']}  encode {lat:.1f} ms  in-flight {self.inflight}{native}")
+            self.stats = {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
+
+    def resize(self, w, h):
+        w, h = self._choose_size(int(w), int(h))
+        if w < 320 or h < 200 or self.node is None:
+            return
+        log(f"  resize requested: {w}x{h}")
+        self.want_size = (w, h)
+        self._rebuild(w, h)
+
+    def _rebuild(self, w, h):
+        """Restart capture+encoder at w x h on the same GNOME stream.
+
+        Reconnecting with a new size makes GNOME resize the *same* virtual monitor
+        (windows stay on it) in ~0.3 s. Renegotiating caps on a running pipeline
+        took 2-30 s and could leave the stream stalled, so we don't do that.
+        """
+        with self.pipe_lock:
+            if not self.alive or self.node is None:
+                return
+            old, self.pipeline = self.pipeline, None
+            if old is not None:
+                old.set_state(Gst.State.NULL)
+                old.get_bus().remove_signal_watch()
+            self.enc_in.clear()
+            self.need_key = True
+            built = self._build_pipeline(self.node, self.enc_name, w, h, self.capture)
+            if built is None:
+                log("! could not rebuild pipeline")
+                self.close()
+                return
+            _, self.pipeline = built
+            self.last_sample = time.monotonic()
+            self.awaiting_first = True
+            self.pipeline.set_state(Gst.State.PLAYING)
+
+    def _watchdog(self):
+        """Restart capture if a (re)build never produced a frame, or if the shm path (which
+        re-sends every 250 ms) goes silent. In dmabuf mode a still screen legitimately
+        sends nothing, so silence alone isn't a stall there."""
+        while self.alive:
+            time.sleep(1)
+            # The app pings every second. Silence means it's gone without saying bye
+            # (killed, crashed); over a USB cable nothing else would tell us.
+            if self.heartbeat and time.monotonic() - self.last_rx > HEARTBEAT_TIMEOUT:
+                log(f"! {self.addr[0]} stopped responding, removing its display")
+                self.close()
+                return
+            silent = time.monotonic() - self.last_sample > 3
+            if self.alive and silent and (self.awaiting_first or self.capture == "shm"):  # native/dmabuf: still screen = no frames
+                log("! no frames for 3 s, restarting capture")
+                self._rebuild(*self.want_size)
+
+    def kbps(self):
+        """More frames need more bits: scale the base bitrate up to 2x at >=120 fps."""
+        return int(self.args.bitrate * min(max(self.fps / 60, 1.0), 2.0))
+
+    def set_fps(self, fps):
+        fps = max(10, min(int(fps), self.args.fps))
+        if fps == self.fps:
+            return
+        log(f"  frame rate requested: {fps} fps")
+        event("fps", fps=fps)
+        self.fps = fps
+        # Same mechanism as a resize: reconnect at the new max frame rate (GNOME updates
+        # the virtual monitor's refresh rate) and restart the encoder.
+        self._rebuild(*self.want_size)
+
+    def _input_loop(self, rest):
+        buf = rest
+        try:
+            while self.alive:
+                while len(buf) >= INPUT_LEN:
+                    typ, action, slot, x, y = struct.unpack_from(INPUT_FMT, buf)
+                    buf = buf[INPUT_LEN:]
+                    if typ == MSG_TOUCH:
+                        w, h = self.size
+                        x = min(max(x, 0.0), 1.0) * (w - 1)
+                        y = min(max(y, 0.0), 1.0) * (h - 1)
+                        self.monitor.touch(action, slot, x, y)
+                    elif typ == MSG_KEYFRAME:
+                        self._request_keyframe()
+                    elif typ == MSG_FPS:
+                        self.set_fps(x)
+                    elif typ == MSG_RESIZE:
+                        self.resize(x, y)
+                    elif typ == MSG_BYE:      # device is leaving (needed over USB: no TCP FIN)
+                        raise EOFError
+                    elif typ == MSG_ACK:
+                        with self.cv:
+                            self.inflight = max(0, self.inflight - 1)
+                            self.cv.notify()
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    break
+                self.last_rx = time.monotonic()
+                buf += chunk
+        except (OSError, GLib.Error, EOFError):
+            pass
+        self.close()
+
+    def _start_stream(self, w, h, encoders, captures, cursor_mode):
+        """Create the virtual monitor and the first working capture+encoder. -> codec/None"""
+        if self.monitor is not None:
+            self.monitor.stop()
+        wait_for_monitor_teardowns()
+        self.monitor = VirtualMonitor(self.m, want_input=not self.args.no_input, cursor_mode=cursor_mode)
+        node = self.monitor.start()
+        log(f"  virtual monitor ready (pipewire node {node}) — see Settings › Displays")
+        for capture, enc in [(c, e) for c in captures for e in encoders]:
+            built = self._build_pipeline(node, enc, w, h, capture)
+            if built is None:
+                continue
+            codec, self.pipeline = built
+            self.failed.clear()
+            self.first_frame.clear()
+            self.pipeline.set_state(Gst.State.PLAYING)
+            t0 = time.time()
+            while time.time() - t0 < 6 and not (self.first_frame.is_set() or self.failed.is_set()):
+                time.sleep(0.05)
+            if self.first_frame.is_set():
+                log(f"  streaming {codec} via {enc}, {capture} capture @ {self.fps} fps, {self.kbps()} kbps"
+                    + (", cursor drawn by the device" if capture == "native" else ""))
+                self.node, self.enc_name, self.want_size, self.capture = node, enc, (w, h), capture
+                event("streaming", codec=codec, encoder=enc, capture=capture, fps=self.fps,
+                      kbps=self.kbps(), width=w, height=h)
+                return codec
+            log(f"! {enc} with {capture} capture failed, trying next")
+            self.pipeline.set_state(Gst.State.NULL)
+            self.pipeline = None
+            while not self.out_q.empty():
+                self.out_q.get_nowait()
+        return None
+
+    def run(self):
+        try:
+            self.sock.settimeout(10)
+            hello, rest = self._read_hello()
+            rest = self._authenticate(hello, rest)
+            self.sock.settimeout(None)
+            if self.on_ready is not None:
+                self.on_ready(self)          # only now may it replace the current device
+            name = str(hello.get("name", "device"))[:64]
+            w, h = self._choose_size(int(hello["width"]), int(hello["height"]))
+            codecs = hello.get("codecs", ["h264"])
+            self.acks = bool(hello.get("acks", False))
+            self.heartbeat = bool(hello.get("heartbeat", False))
+            self.fps = max(10, min(int(hello.get("fps", 60)), self.args.fps))
+            log(f"+ {name} ({self.addr[0]}) wants {w}x{h} @ {self.fps} fps, decodes {codecs}")
+            self.name = name
+            self.link = "usb" if hello.get("link") == "usb" else "network"
+            event("connecting", name=name, address=self.addr[0], width=w, height=h, fps=self.fps,
+                  device_id=self.device_id, link=self.link)
+
+            encoders = available_encoders(codecs)
+            if self.args.encoder != "auto":
+                encoders = [e for e in encoders if e == self.args.encoder]
+            if not encoders:
+                raise RuntimeError("no usable encoder (install gstreamer1.0-plugins-bad/-ugly)")
+
+            self.cursor_ok = bool(hello.get("cursor", False))
+            native = (self.cursor_ok and self.args.capture in ("auto", "native")
+                      and os.access(HELPER, os.X_OK))
+            if self.args.capture == "native" and not native:
+                log("! native capture unavailable (helper not built, or app too old)")
+
+            codec = None
+            if native:
+                # GNOME sends the cursor as metadata; the helper forwards every move and the
+                # app draws the cursor itself, so it stays smooth over still windows.
+                codec = self._start_stream(w, h, encoders, ["native"], cursor_mode=2)
+                if codec is None:
+                    log("! native capture failed, falling back (cursor drawn into the video)")
+            if codec is None:
+                captures = ["shm"] if self.args.capture in ("auto", "native") else [self.args.capture]
+                codec = self._start_stream(w, h, encoders, captures, cursor_mode=1)
+            if codec is None:
+                raise RuntimeError("all encoders failed")
+
+            self.size, self.codec = (w, h), codec
+            header = json.dumps({"v": 1, "codec": codec, "width": w, "height": h}) + "\n"
+            # header must go out before any frame or cursor packet
+            with self.send_lock:
+                self.sock.sendall(header.encode())
+                self.header_sent = True
+            if self.last_sprite:
+                self._send_unacked(self.last_sprite, FLAG_SPRITE)
+            if self.last_cursor:
+                self._send_cursor(*self.last_cursor)
+            threading.Thread(target=self._sender, daemon=True).start()
+            self.last_rx = time.monotonic()   # pairing may have taken a while
+            threading.Thread(target=self._watchdog, daemon=True).start()
+            if self.args.stats or EVENTS:
+                threading.Thread(target=self._stats_loop, daemon=True).start()
+            self._input_loop(rest)
+        except Exception as e:  # noqa: BLE001
+            log("! session error:", e)
+            event("error", message=str(e))
+            try:
+                self.sock.sendall((json.dumps({"v": 1, "error": str(e)}) + "\n").encode())
+            except OSError:
+                pass
+        finally:
+            self.close()
+
+    def close(self):
+        if not self.alive:
+            return
+        self.alive = False
+        with self.cv:
+            self.cv.notify_all()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+        with self.pipe_lock:
+            p, self.pipeline = self.pipeline, None
+        mon, self.monitor = self.monitor, None
+
+        def teardown():
+            try:
+                if p is not None:
+                    p.set_state(Gst.State.NULL)
+                if mon is not None:
+                    mon.stop()
+                if mon is not None or p is not None:
+                    log(f"- {self.addr[0]} disconnected, monitor removed")
+                    event("disconnected", address=self.addr[0], device_id=self.device_id)
+            finally:
+                with _monitor_gate:
+                    _monitor_state["pending"] -= 1
+                    if mon is not None:
+                        _monitor_state["removed_at"] = time.monotonic()
+                    _monitor_gate.notify_all()
+            return False
+
+        with _monitor_gate:
+            _monitor_state["pending"] += 1
+        GLib.idle_add(teardown)
+
+
+# --------------------------------------------------------------------------- USB cable (AOA)
+AOA_VID = "18d1"
+AOA_PIDS = {"2d00", "2d01", "2d04", "2d05"}      # accessory (+adb, +audio)
+# Interfaces that mark an Android device: ADB, MTP/PTP, RNDIS/NCM tethering
+ANDROID_IFACES = {("ff", "42", "01"), ("06", "01", "01"), ("e0", "01", "03"), ("ef", "04", "01"),
+                  ("02", "0d", "00")}
+
+
+def load_usb_lists():
+    try:
+        with open(USB_FILE) as f:
+            d = json.load(f)
+        return set(d.get("allow", [])), set(d.get("ignore", []))
+    except (OSError, ValueError):
+        return set(), set()
+
+
+def save_usb_lists(allow, ignore):
+    _write_private(USB_FILE, json.dumps({"allow": sorted(allow), "ignore": sorted(ignore)}, indent=2))
+
+
+def _sysattr(d, name):
+    try:
+        with open(os.path.join(d, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def usb_devices():
+    """USB devices from sysfs: [{path, node, vid, pid, serial, name, android, accessory}]"""
+    base = "/sys/bus/usb/devices"
+    out = []
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return out
+    for n in names:
+        if ":" in n or n.startswith("usb"):
+            continue
+        d = os.path.join(base, n)
+        vid, pid = _sysattr(d, "idVendor"), _sysattr(d, "idProduct")
+        bus, dev = _sysattr(d, "busnum"), _sysattr(d, "devnum")
+        if not (vid and bus and dev):
+            continue
+        ifaces = set()
+        mtp = False
+        for i in os.listdir(d):
+            if i.startswith(n + ":"):
+                di = os.path.join(d, i)
+                ifaces.add((_sysattr(di, "bInterfaceClass"), _sysattr(di, "bInterfaceSubClass"),
+                            _sysattr(di, "bInterfaceProtocol")))
+                mtp = mtp or "MTP" in _sysattr(di, "interface")
+        name = " ".join(x for x in (_sysattr(d, "manufacturer"), _sysattr(d, "product")) if x) or f"{vid}:{pid}"
+        out.append({
+            "path": n, "node": f"/dev/bus/usb/{int(bus):03d}/{int(dev):03d}", "vid": vid, "pid": pid,
+            "serial": _sysattr(d, "serial"), "name": name,
+            "accessory": vid == AOA_VID and pid in AOA_PIDS,
+            "android": bool(ifaces & ANDROID_IFACES) or mtp,
+        })
+    return out
+
+
+class UsbWatcher:
+    """Switches approved Android devices into accessory mode and bridges them to the host."""
+
+    def __init__(self, port, stop, allow_any=False):
+        self.port, self.stop, self.allow_any = port, stop, allow_any
+        self.bridges = {}       # sysfs path -> Popen
+        self.tried = {}         # serial -> last switch attempt
+        self.offered = set()    # serials we asked the user about (this plug-in)
+        self.lock = threading.Lock()
+
+    def allow(self, serial):
+        allow, ignore = load_usb_lists()
+        allow.add(serial)
+        ignore.discard(serial)
+        save_usb_lists(allow, ignore)
+        self.tried.pop(serial, None)
+
+    def ignore(self, serial):
+        allow, ignore = load_usb_lists()
+        ignore.add(serial)
+        allow.discard(serial)
+        save_usb_lists(allow, ignore)
+
+    def run(self):
+        if not os.access(USB_HELPER, os.X_OK):
+            log("  USB cable mode unavailable (extendx-usb not built)")
+            return
+        while not self.stop.is_set():
+            try:
+                self.scan()
+            except Exception as e:  # noqa: BLE001
+                log("! USB scan:", e)
+            self.stop.wait(1.0)
+        for p in list(self.bridges.values()):
+            p.terminate()
+
+    def scan(self):
+        devs = usb_devices()
+        present = {d["serial"] for d in devs if d["serial"]}
+        self.offered &= present                    # unplugged: may ask again next time
+        for path, p in list(self.bridges.items()):
+            if p.poll() is not None:
+                del self.bridges[path]
+        allow, ignore = load_usb_lists()
+        for d in devs:
+            if d["accessory"]:
+                if d["path"] not in self.bridges:
+                    self.start_bridge(d)
+                continue
+            serial = d["serial"]
+            if not d["android"] or not serial or serial in ignore:
+                continue
+            if serial in allow or self.allow_any:
+                if time.time() - self.tried.get(serial, 0) > 15:   # don't hammer a device that refuses
+                    self.tried[serial] = time.time()
+                    self.switch(d)
+            elif serial not in self.offered:
+                self.offered.add(serial)
+                log(f"  USB: {d['name']} plugged in. Approve it in the ExtendX app to use it over the cable")
+                event("usb_device", serial=serial, name=d["name"])
+
+    def switch(self, d):
+        r = subprocess.run([USB_HELPER, "switch", d["node"]], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            log(f"  USB: {d['name']} switched to accessory mode")
+        else:
+            log(f"! USB: could not switch {d['name']}: {(r.stderr or r.stdout).strip()}")
+
+    def start_bridge(self, d):
+        log(f"  USB: bridging {d['name']} ({d['node']})")
+        err = subprocess.PIPE
+        p = subprocess.Popen([USB_HELPER, "bridge", d["node"], str(self.port)],
+                             stdout=subprocess.DEVNULL, stderr=err, text=True)
+        self.bridges[d["path"]] = p
+
+        def relay():
+            for line in p.stderr:
+                log("  [usb]", line.rstrip())
+        threading.Thread(target=relay, daemon=True).start()
+
+
+# --------------------------------------------------------------------------- discovery
+def broadcast_addresses():
+    """Broadcast address of every IPv4 interface (Wi-Fi, Ethernet, USB tethering)."""
+    out = set()
+    try:
+        data = json.loads(subprocess.run(["ip", "-j", "-4", "addr"], capture_output=True,
+                                         text=True, timeout=2).stdout or "[]")
+        for iface in data:
+            if iface.get("ifname") == "lo" or "UP" not in iface.get("flags", []):
+                continue
+            for a in iface.get("addr_info", []):
+                if a.get("broadcast"):
+                    out.add(a["broadcast"])
+    except Exception:  # noqa: BLE001
+        pass
+    out.add("255.255.255.255")
+    return out
+
+
+def discovery_loop(port, stop):
+    """Answer probes and announce ourselves; the phone listens on DISCOVERY_PORT."""
+    name = computer_name()
+    beacon = f"{MAGIC} {port} {name}".encode()
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.bind(("", DISCOVERY_PORT))
+    s.settimeout(1.0)
+    last = 0.0
+    while not stop.is_set():
+        now = time.time()
+        if now - last > 1.5:
+            last = now
+            for b in broadcast_addresses():
+                try:
+                    s.sendto(beacon, (b, DISCOVERY_PORT))
+                except OSError:
+                    pass
+        try:
+            data, addr = s.recvfrom(512)
+        except socket.timeout:
+            continue
+        except OSError:
+            continue
+        if data.startswith(f"{MAGIC}?".encode()):
+            try:
+                s.sendto(beacon, addr)
+            except OSError:
+                pass
+
+
+# --------------------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(description="ExtendX host: Android device as extended monitor")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--name", default="", help="computer name shown on devices (default: hostname)")
+    ap.add_argument("--fps", type=int, default=144,
+                    help="highest frame rate a device may ask for (default 144)")
+    ap.add_argument("--bitrate", type=int, default=20000, help="kbit/s (default 20000)")
+    ap.add_argument("--max-width", type=int, default=2560,
+                    help="cap the monitor's long side (default 2560)")
+    ap.add_argument("--encoder", default="auto", help="auto or one of: " + ", ".join(ENCODER_ORDER))
+    ap.add_argument("--no-input", action="store_true", help="don't accept touch input")
+    ap.add_argument("--stats", action="store_true", help="print fps / bitrate / latency every 5 s")
+    ap.add_argument("--capture", default="auto", choices=["auto", "native", "dmabuf", "shm"],
+                    help="auto/native = capture helper with the cursor drawn by the device "
+                         "(falls back to shm); shm = GStreamer memory copy; dmabuf = GPU "
+                         "buffers (may tear on NVIDIA)")
+    ap.add_argument("--list-encoders", action="store_true")
+    ap.add_argument("--no-usb", action="store_true", help="don't use Android devices over the USB cable")
+    ap.add_argument("--usb-any", action="store_true",
+                    help="use every Android device plugged in by USB, without asking")
+    ap.add_argument("--no-pairing", action="store_true",
+                    help="let any device connect without pairing (trusted networks only)")
+    ap.add_argument("--events", action="store_true",
+                    help="machine-readable status on stdout and commands on stdin (desktop app)")
+    args = ap.parse_args()
+    _NAME["value"] = args.name.strip()[:64]
+    global EVENTS
+    EVENTS = args.events
+
+    Gst.init(None)
+    if args.list_encoders:
+        for n in ENCODER_ORDER:
+            print(("  ok   " if Gst.ElementFactory.find(n) else "  --   ") + n)
+        return
+    if Gst.ElementFactory.find("pipewiresrc") is None:
+        sys.exit("pipewiresrc missing: sudo apt install gstreamer1.0-pipewire")
+
+    mutter = Mutter()
+    loop = GLib.MainLoop()
+    stop = threading.Event()
+    threading.Thread(target=discovery_loop, args=(args.port, stop), daemon=True).start()
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        srv.bind(("0.0.0.0", args.port))
+    except OSError as e:
+        event("error", message=f"Port {args.port} is already in use. Is ExtendX already running?",
+              fatal=True)
+        sys.exit(f"port {args.port}: {e.strerror}. Is ExtendX already running? (extendx stop)")
+    srv.listen(2)
+
+    current = {"s": None}
+    take_lock = threading.Lock()
+
+    def accept_loop():
+        while not stop.is_set():
+            try:
+                sock, addr = srv.accept()
+            except OSError:
+                break
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 512 * 1024)
+            sess = ClientSession(sock, addr, mutter, args)
+            sess.on_ready = take_over
+            threading.Thread(target=sess.run, daemon=True).start()
+
+    def take_over(sess):
+        """A device passed pairing: it becomes the current one, replacing any other."""
+        with take_lock:
+            old = current["s"]
+            if old is not None and old is not sess and old.alive:
+                log(f"  {sess.addr[0]} replaces the current device")
+                old.close()
+                time.sleep(0.5)
+            current["s"] = sess
+
+    threading.Thread(target=accept_loop, daemon=True).start()
+    usb = UsbWatcher(args.port, stop, allow_any=args.usb_any) if not args.no_usb else None
+    if usb is not None:
+        threading.Thread(target=usb.run, daemon=True).start()
+    encs = [n for n in ENCODER_ORDER if Gst.ElementFactory.find(n)]
+    log(f"ExtendX host on {computer_name()}:{args.port}  encoders: {', '.join(encs) or 'NONE'}")
+    log("Open the ExtendX app on your phone/tablet (same Wi-Fi, or USB tethering on).")
+    event("ready", port=args.port, host=computer_name(), encoders=encs)
+
+    def command_loop():
+        """--events: one command per line on stdin. EOF (the app went away) stops the host."""
+        for line in sys.stdin:
+            cmd = line.strip()
+            if cmd == "disconnect" and current["s"] is not None:
+                current["s"].close()
+            elif cmd == "deny" and _pairing_session is not None:
+                _pairing_session.close()
+            elif cmd.startswith("usb_allow ") and usb is not None:
+                usb.allow(cmd.split(" ", 1)[1])
+            elif cmd.startswith("usb_ignore ") and usb is not None:
+                usb.ignore(cmd.split(" ", 1)[1])
+        GLib.idle_add(quit_)
+
+
+    def quit_(*_):
+        stop.set()
+        if current["s"]:
+            current["s"].close()
+        GLib.timeout_add(300, loop.quit)
+        return GLib.SOURCE_REMOVE
+
+    import signal
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: GLib.idle_add(quit_))
+    if EVENTS:
+        threading.Thread(target=command_loop, daemon=True).start()
+    loop.run()
+    srv.close()
+
+
+if __name__ == "__main__":
+    main()
