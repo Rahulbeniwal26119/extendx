@@ -1,0 +1,39 @@
+# Changelog
+
+## 0.2.0
+
+A big update: mirror your screen, draw with a pen, use a shortcut bar, and everything is now
+encrypted. Update **both** apps: the new Android app needs ExtendX 0.2.0 on the computer.
+
+### New
+
+- **Screen mirroring.** Choose **Extend** (a separate screen) or **Mirror** (the same picture
+  as your main screen) on the app's start screen, or switch any time from **⚙ → Mode** while
+  connected.
+- **Pen with pressure.** A stylus draws with pressure and tilt, hovers, and uses its buttons
+  and eraser. Your palm is ignored while you draw. Tested with Xournal++. The `.deb` sets
+  this up; from source, click **Enable…** next to **Pen Pressure** in the ExtendX window.
+- **Shortcut bar.** Ctrl, Shift, Alt, Super, Undo, Redo and Esc on the edge of the screen.
+  Tap a key once for your next touch or pen stroke; press and hold to keep it on. Move it or
+  hide it from **⚙ → Shortcut bar**.
+- **Encryption.** Picture, cursor, touch and pen are encrypted (AES-256-GCM) with new keys
+  every session, over Wi-Fi and USB. The pairing PIN also proves nobody is intercepting.
+
+### Better
+
+- **Faster typing response.** The tablet's video decoder now runs at full speed, so a single
+  keystroke shows up immediately instead of waiting for the decoder to wake up.
+- **Latency readouts.** The FPS overlay shows `decode N ms`; the computer's ExtendX window
+  shows the link's round trip.
+- **No pile-up of notifications** on the dock icon.
+
+### After updating
+
+- Each device asks for the PIN once more: pairings from 0.1.0 used an older, unencrypted
+  method and are no longer accepted.
+- If you run ExtendX from source, install `python3-cryptography`.
+
+## 0.1.0
+
+First release: use an Android phone or tablet as an extra monitor for GNOME on Wayland, over
+USB or Wi-Fi, with touch input, PIN pairing and adjustable resolution and frame rate.

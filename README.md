@@ -14,7 +14,7 @@ Drag windows onto a separate screen, control it by touch, and keep your setup lo
 ![Android 7 or newer](https://img.shields.io/badge/Android-7.0%2B-3ddc84)
 [![License: GPL v3 or later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 
-[**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.1.0/ExtendX-0.1.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.1.0/extendx_0.1.0_amd64.deb) · [**Latest release**](https://github.com/Rahulbeniwal26119/extendx/releases/latest)
+[**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.2.0/ExtendX-0.2.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.2.0/extendx_0.2.0_amd64.deb) · [**Latest release**](https://github.com/Rahulbeniwal26119/extendx/releases/latest)
 
 <img src="docs/screenshots/hero.png" width="100%" alt="ExtendX desktop app alongside an Android tablet used as a second Linux monitor">
 
@@ -55,16 +55,16 @@ supported yet; [compatibility reports](https://github.com/Rahulbeniwal26119/exte
 
 ### 1. Download and install
 
-| Install on | Download v0.1.0 |
+| Install on | Download v0.2.0 |
 | --- | --- |
-| Android phone or tablet | [**ExtendX-0.1.0.apk**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.1.0/ExtendX-0.1.0.apk) |
-| Linux computer | [**extendx_0.1.0_amd64.deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.1.0/extendx_0.1.0_amd64.deb) |
-| Check file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.1.0/SHA256SUMS) |
+| Android phone or tablet | [**ExtendX-0.2.0.apk**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.2.0/ExtendX-0.2.0.apk) |
+| Linux computer | [**extendx_0.2.0_amd64.deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.2.0/extendx_0.2.0_amd64.deb) |
+| Check file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.2.0/SHA256SUMS) |
 
 Install the Linux package:
 
 ```bash
-sudo apt install ./extendx_0.1.0_amd64.deb
+sudo apt install ./extendx_0.2.0_amd64.deb
 ```
 
 Open the APK on Android and allow installation from that source when prompted. Use the
