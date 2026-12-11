@@ -69,7 +69,8 @@ class PinDialog(
             gravity = Gravity.CENTER
             setPadding(0, dp(14), 0, dp(4))
         })
-        card.addView(text("Enter the 6-digit PIN shown in ExtendX on $hostName.\nYou only need to do this once.",
+        card.addView(text("Enter the 6-digit PIN shown in ExtendX on $hostName.\nIt pairs your devices and checks that " +
+            "no one is listening in. You only need to do this once.",
             15f, MUTED).apply { gravity = Gravity.CENTER })
 
         // digit boxes
@@ -152,7 +153,7 @@ class PinDialog(
         render()
     }
 
-    /** The computer rejected the PIN: shake, clear, show how many tries are left. */
+    /** The PIN didn't match the computer's: shake, clear, show how many tries are left. */
     fun showWrong(triesLeft: Int) {
         busy = false
         checking.visibility = View.GONE

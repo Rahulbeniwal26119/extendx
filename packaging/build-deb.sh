@@ -45,7 +45,7 @@ Maintainer: $MAINTAINER
 Installed-Size: $SIZE
 Section: utils
 Priority: optional
-Depends: libc6 (>= 2.38), python3 (>= 3.10), python3-gi, gir1.2-glib-2.0, gir1.2-gstreamer-1.0,
+Depends: libc6 (>= 2.38), python3 (>= 3.10), python3-gi, python3-cryptography, gir1.2-glib-2.0, gir1.2-gstreamer-1.0,
  gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.5), iproute2,
  libglib2.0-0t64, libpipewire-0.3-0t64, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0,
  gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-ugly, gstreamer1.0-pipewire

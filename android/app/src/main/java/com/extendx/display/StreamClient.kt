@@ -20,24 +20,24 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
- * Talks to extendx_host.py:
- *   -> {"name","width","height","codecs","device_id","auth":true} + "\n"
- *   <- {"auth":"hello","host_id","host","nonce","known"}
- *   -> {"proof": hex(HMAC-SHA256(key, "extendx-auth:" + nonce))}   if paired, else {"pair":true}
- *   <- {"auth":"pin","tries"[,"wrong"]}  ->  {"pin":"123456"} or {"cancel":true}  (PIN shown on the computer)
- *   <- {"auth":"paired","key"}           (store it: proves this device next time)
- *   <- {"codec","width","height","mode","modes"} + "\n"   (or {"error"})
+ * Talks to extendx_host.py (see Secure for the cryptography):
+ *   -> {"name","width","height","codecs","device_id","auth":true,"enc":2,"commit"} + "\n"
+ *   <- {"auth":"hello","enc":2,"host_id","host","nonce","known","open","pub"}
+ *   -> {"pub", "proof"} if paired, else {"pub","pair":true}
+ *   <- {"auth":"ok"}  or  {"auth":"pin"} -> (PIN checked here) {"confirm"} or {"cancel":true}
+ *                          <- {"auth":"paired"}  (both sides derive the pairing key)
+ *   From here on both directions are encrypted records (u32 length + AES-GCM):
+ *   <- {"codec","width","height","mode","modes","pen"} + "\n"   (or {"error"})
  *   <- frames: u32 length, u8 flags (1 = keyframe, 2 = config JSON {codec,width,height}), u64 pts_us, payload
  *   -> input:  u8 type (1 touch, 2 keyframe request, 3 frame ack, 4 resize w=x h=y, 5 fps, 6 bye, 7 ping,
  *              8 mode x=0 extend / x=1 mirror, 9 pen (action, flags, x, y),
- *              10 pen axes (action = tilt x, slot = tilt y in degrees, x = pressure); 10 precedes 9),
+ *              10 pen axes (action = tilt x, slot = tilt y in degrees, x = pressure); 10 precedes 9,
+ *              11 key (action 1 press / 0 release, x = X keysym)),
  *              u8 action, u8 slot, f32 x, f32 y
  *      Every received frame is acked; the host keeps at most a few frames in flight,
  *      so a slow link drops frames instead of building up seconds of lag.
@@ -118,6 +118,9 @@ class StreamClient(
     /** The computer turns the pen into a pressure-sensitive tablet pen (else: a finger). */
     @Volatile var penEnabled = false
         private set
+    /** The computer accepts keys from the shortcut bar. */
+    @Volatile var keysEnabled = false
+        private set
     /** The computer knows about pens at all (it says whether pressure works). */
     @Volatile var penKnown = false
         private set
@@ -128,6 +131,8 @@ class StreamClient(
     @Volatile var streamH = 0
         private set
     private var netThread: Thread? = null
+    /** This session's key-exchange key pair. */
+    private val eph by lazy { Secure.Ephemeral() }
 
     fun start() {
         netThread = thread(name = "extendx-net") { run() }
@@ -149,6 +154,9 @@ class StreamClient(
     }
 
     fun sendTouch(action: Int, slot: Int, x: Float, y: Float) = send(1, action, slot, x, y)
+
+    /** Press or release a key on the computer (X keysym, e.g. 0xffe3 = left Ctrl). */
+    fun sendKey(keysym: Int, pressed: Boolean) = send(11, if (pressed) 1 else 0, 0, keysym.toFloat(), 0f)
 
     /** Pen sample: axes first, then position and state (the computer pairs them up). */
     fun sendPen(action: Int, flags: Int, x: Float, y: Float, pressure: Float, tiltX: Int, tiltY: Int) {
@@ -191,7 +199,7 @@ class StreamClient(
     private fun run() {
         var error: String? = null
         try {
-            val input: DataInputStream
+            var input: DataInputStream
             if (usb != null) {
                 listener.onStatus("Connecting over the USB cable…")
                 input = DataInputStream(BufferedInputStream(usb.input, 1 shl 16))
@@ -221,6 +229,8 @@ class StreamClient(
                 .put("heartbeat", true) // ping every second, so the computer notices if we vanish
                 .put("mode", if (mirror) "mirror" else "extend")
                 .put("pen", true)   // we send pen pressure and tilt when the computer allows it
+                .put("enc", Secure.VERSION)
+                .put("commit", eph.commit)   // our key's hash: we can't swap keys mid-handshake
             if (usb != null) hello.put("link", "usb")
             writeLine(hello)
             if (usb != null) {
@@ -237,11 +247,13 @@ class StreamClient(
                 }
             }
 
-            val header = authenticate(input)
+            val (header, secureInput) = authenticate(input)
+            input = DataInputStream(BufferedInputStream(secureInput, 1 shl 16))
             listener.onStatus(if (usb != null) "Adding display…" else "Adding display on $host…")
             if (header.has("error")) throw IOException(header.getString("error"))
             mirroring = header.optString("mode") == "mirror"
             penKnown = header.has("pen")
+            keysEnabled = header.optBoolean("keys", false)
             penEnabled = header.optBoolean("pen", false)
             canMirror = header.optJSONArray("modes")?.let { m ->
                 (0 until m.length()).any { m.optString(it) == "mirror" }
@@ -437,11 +449,15 @@ class StreamClient(
         out!!.flush()
     }
 
-    /** Pairing handshake. Returns the stream header that follows it. */
-    private fun authenticate(input: DataInputStream): JSONObject {
+    /** Key exchange and pairing. Switches both directions to encrypted, then returns the
+     *  stream header and the decrypting input stream. */
+    private fun authenticate(input: DataInputStream): Pair<JSONObject, java.io.InputStream> {
         var hostId = ""
         var hostName = host.ifEmpty { "your computer" }
         var first = true
+        var z: ByteArray? = null
+        var t: ByteArray? = null
+        var pairKey: ByteArray? = null
         while (true) {
             var line = readLine(input)
             if (first && usb != null) {
@@ -458,42 +474,80 @@ class StreamClient(
             first = false
             val msg = JSONObject(line)
             when (msg.optString("auth")) {
-                "" -> return msg   // the stream header (or an error)
+                "" -> {
+                    if (msg.has("error")) throw IOException(msg.getString("error"))
+                    // An unencrypted stream: only a computer with an old ExtendX sends this.
+                    throw IOException(UPDATE_COMPUTER)
+                }
                 "hello" -> {
                     gotGreeting = true
+                    if (msg.optInt("enc") != Secure.VERSION) throw IOException(UPDATE_COMPUTER)
                     hostId = msg.optString("host_id")
                     hostName = msg.optString("host", host)
+                    val hostPub = android.util.Base64.decode(msg.getString("pub"), android.util.Base64.DEFAULT)
+                    val secret = eph.agree(hostPub)
+                    val tr = Secure.transcript(deviceId, hostId, msg.getString("nonce"), eph.commit, hostPub, eph.public)
+                    z = secret
+                    t = tr
+                    val reply = JSONObject().put("pub",
+                        android.util.Base64.encodeToString(eph.public, android.util.Base64.NO_WRAP))
                     val key = pairing?.key(hostId)
-                    if (msg.optBoolean("known") && key != null) {
-                        writeLine(JSONObject().put("proof", proof(key, msg.getString("nonce"))))
+                    if (msg.optBoolean("open")) {
+                        // The computer runs without pairing (trusted networks only): encrypted, not paired.
+                    } else if (msg.optBoolean("known") && key != null) {
+                        val k = Secure.unhex(key)
+                        pairKey = k
+                        reply.put("proof", Secure.proof(k, tr))
                     } else {
-                        if (key != null) pairing?.forget(hostId)   // the computer forgot us
-                        writeLine(JSONObject().put("pair", true))
+                        if (key != null) pairing?.forget(hostId)   // the computer forgot us, or an old pairing
+                        reply.put("pair", true)
                     }
+                    writeLine(reply)
                 }
                 "pin" -> {
+                    val tr = t ?: throw IOException("unexpected PIN request")
                     listener.onStatus("Pairing with $hostName…")
-                    pinQueue.clear()
-                    listener.onPinRequired(hostName, msg.optInt("tries", 3), msg.optBoolean("wrong"))
-                    val pin = pinQueue.poll(PIN_TIMEOUT_S, TimeUnit.SECONDS)
-                    if (pin == null || pin == CANCEL || !running) {
-                        try { writeLine(JSONObject().put("cancel", true)) } catch (_: IOException) {}
-                        throw IOException("pairing cancelled")
+                    val expected = Secure.pin(tr)
+                    var tries = msg.optInt("tries", 3)
+                    var wrong = false
+                    while (true) {
+                        pinQueue.clear()
+                        listener.onPinRequired(hostName, tries, wrong)
+                        val pin = pinQueue.poll(PIN_TIMEOUT_S, TimeUnit.SECONDS)
+                        if (pin == null || pin == CANCEL || !running) {
+                            try { writeLine(JSONObject().put("cancel", true)) } catch (_: IOException) {}
+                            throw IOException("pairing cancelled")
+                        }
+                        // The computer's PIN comes from this key exchange: a match means no one sits
+                        // in between. It's checked here, so the PIN never crosses the network.
+                        if (pin == expected) break
+                        if (--tries <= 0) {
+                            try { writeLine(JSONObject().put("cancel", true)) } catch (_: IOException) {}
+                            throw IOException("wrong PIN, pairing failed")
+                        }
+                        wrong = true
                     }
-                    writeLine(JSONObject().put("pin", pin))
+                    writeLine(JSONObject().put("confirm", Secure.confirm(z!!, tr)))
                 }
                 "paired" -> {
-                    pairing?.saveKey(hostId, msg.getString("key"))
+                    val secret = z ?: throw IOException("unexpected pairing")
+                    val key = Secure.pairingKey(secret, t!!)
+                    pairing?.saveKey(hostId, Secure.hex(key))
                     listener.onPaired(hostName)
+                    return encrypted(input, secret, key, t!!)
                 }
+                "ok" -> return encrypted(input, z ?: throw IOException("unexpected answer"), pairKey, t!!)
             }
         }
     }
 
-    private fun proof(keyHex: String, nonce: String): String {
-        val key = ByteArray(keyHex.length / 2) { keyHex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
-        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
-        return mac.doFinal("extendx-auth:$nonce".toByteArray()).joinToString("") { "%02x".format(it) }
+    /** Switch both directions to encrypted records; read the (encrypted) stream header. */
+    private fun encrypted(input: DataInputStream, z: ByteArray, pairKey: ByteArray?, t: ByteArray):
+        Pair<JSONObject, java.io.InputStream> {
+        val (toUs, fromUs) = Secure.sessionKeys(z, pairKey, t)
+        out = Secure.Writer(out!!, fromUs)
+        val reader = Secure.Reader(input, toUs)   // reads on from the same buffered stream
+        return JSONObject(readLine(DataInputStream(reader))) to reader
     }
 
     /** The computer's greeting (a JSON object with "auth") inside [line], or null. */
@@ -563,6 +617,8 @@ class StreamClient(
     companion object {
         private const val TAG = "ExtendX"
         private const val CANCEL = "\u0000cancel"
+        private const val UPDATE_COMPUTER =
+            "Update ExtendX on the computer to connect: this app version needs an encrypted connection."
         private const val PIN_TIMEOUT_S = 115L   // the computer gives up after 120 s
         private const val FLAG_KEYFRAME = 1
         private const val FLAG_CONFIG = 2

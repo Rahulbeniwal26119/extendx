@@ -21,6 +21,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
@@ -82,6 +83,8 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         root.addView(cursorView)
         fpsView = createFpsView()
         root.addView(fpsView)
+        shortcutBar = createShortcutBar()
+        root.addView(shortcutBar)
         menuButton = createMenuButton()
         root.addView(menuButton)
         setContentView(root)
@@ -146,7 +149,10 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
 
     override fun onStarted(width: Int, height: Int) = runOnUiThread { fitSurface(width, height) }
 
-    override fun onFirstFrame() = runOnUiThread { status.visibility = View.GONE }
+    override fun onFirstFrame() = runOnUiThread {
+        status.visibility = View.GONE
+        placeShortcutBar()
+    }
 
     override fun onChangeApplied() = runOnUiThread { status.visibility = View.GONE }
 
@@ -256,6 +262,9 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         actions += "Mode:  ${if (c.mirroring) "Mirror screen" else "Extend display"}  ›" to { showModeMenu() }
         actions += "Resolution:  ${c.streamW} × ${c.streamH}  ›" to { showResolutionMenu() }
         actions += "Frame rate:  ${chosenFps()} fps  ›" to { showFrameRateMenu() }
+        if (c.keysEnabled) {
+            actions += "Shortcut bar:  ${barSideLabel(barSide())}  ›" to { showShortcutBarMenu() }
+        }
         actions += (if (fpsOn) "Hide FPS counter" else "Show FPS counter") to {
             prefs.edit().putBoolean(PREF_SHOW_FPS, !fpsOn).apply()
             updateFpsVisibility()
@@ -289,6 +298,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
                         .setPositiveButton("OK", null)
                         .show()
                 } else if (mirror != c.mirroring) {
+                    releaseAllModifiers()      // the computer lets go of held keys when switching
                     c.requestMode(mirror)
                     showSwitching(if (mirror) "Switching to mirroring…" else "Switching to extended display…")
                 }
@@ -577,6 +587,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             } else if (id !in fingersDown) return
             if (action == TOUCH_UP) fingersDown -= id
             c.sendTouch(action, id, e.getX(i) / vw, e.getY(i) / vh)
+            if (action == TOUCH_UP && fingersDown.isEmpty()) releaseOnceModifiers()
         }
         fun penAt(i: Int, action: Int) {
             if (fingersDown.isNotEmpty()) {             // the pen wins: lift any fingers
@@ -603,6 +614,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (pen && isPen(e, idx)) {
                 penAt(idx, PEN_UP)
+                releaseOnceModifiers()
                 // Still hovering? Hover events follow. If none do, the pen has left.
                 surfaceView.removeCallbacks(penLeave)
                 surfaceView.postDelayed(penLeave, 300)
@@ -659,6 +671,176 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         c.sendPen(action, 0, p[0].coerceIn(0f, 1f), p[1].coerceIn(0f, 1f), 0f, 0, 0)
     }
 
+    // --- shortcut bar: modifier keys and common shortcuts for touch and pen use
+    private lateinit var shortcutBar: LinearLayout
+    private lateinit var barKeys: LinearLayout
+    private lateinit var barHandle: TextView
+    /** Modifier keysym -> 0 off, 1 once (for the next tap or stroke), 2 locked. */
+    private val modState = LinkedHashMap<Int, Int>()
+    private val modViews = HashMap<Int, TextView>()
+
+    private fun barSide(): String = prefs.getString(PREF_BAR, "left") ?: "left"
+
+    private fun barSideLabel(side: String) = when (side) {
+        "right" -> "Right"
+        "off" -> "Off"
+        else -> "Left"
+    }
+
+    private fun showShortcutBarMenu() {
+        val sides = listOf("left", "right", "off")
+        val cur = barSide()
+        val labels = sides.map { (if (it == cur) "✓  " else "     ") + barSideLabel(it) }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Shortcut bar")
+            .setItems(labels.toTypedArray()) { _, which ->
+                prefs.edit().putString(PREF_BAR, sides[which]).apply()
+                if (sides[which] == "off") releaseAllModifiers()
+                placeShortcutBar()
+            }
+            .show()
+    }
+
+    private fun barButton(label: String, desc: String, onTap: (TextView) -> Unit) = TextView(this).apply {
+        text = label
+        textSize = 13f
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        contentDescription = desc
+        minWidth = dp(52)
+        minHeight = dp(42)
+        setPadding(dp(6), dp(4), dp(6), dp(4))
+        background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(Color.TRANSPARENT) }
+        setOnClickListener { onTap(this) }
+    }
+
+    private fun createShortcutBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xCC202020.toInt())
+            }
+            visibility = View.GONE
+            isClickable = true      // touches on the bar never reach the screen behind it
+        }
+        barKeys = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for ((label, sym, desc) in listOf(
+            Triple("Ctrl", XK_CONTROL, "Control key"), Triple("Shift", XK_SHIFT, "Shift key"),
+            Triple("Alt", XK_ALT, "Alt key"), Triple("Super", XK_SUPER, "Super (Windows) key"))) {
+            modState[sym] = 0
+            modViews[sym] = barButton(label, desc) { tapModifier(sym) }.also {
+                it.setOnLongClickListener { lockModifier(sym); true }
+                barKeys.addView(it)
+            }
+        }
+        barKeys.addView(View(this).apply { setBackgroundColor(0x44FFFFFF) },
+            LinearLayout.LayoutParams(dp(36), dp(1)).apply { setMargins(0, dp(4), 0, dp(4)); gravity = Gravity.CENTER_HORIZONTAL })
+        barKeys.addView(barButton("Undo", "Undo (Ctrl+Z)") { combo(XK_CONTROL, XK_Z) })
+        barKeys.addView(barButton("Redo", "Redo (Ctrl+Shift+Z)") { combo(XK_CONTROL, XK_SHIFT, XK_Z) })
+        barKeys.addView(barButton("Esc", "Escape key") { combo(XK_ESCAPE) })
+        bar.addView(barKeys)
+        barHandle = barButton("‹", "Hide or show the shortcut bar") {
+            val show = barKeys.visibility != View.VISIBLE
+            barKeys.visibility = if (show) View.VISIBLE else View.GONE
+            prefs.edit().putBoolean(PREF_BAR_OPEN, show).apply()
+            updateBarHandle()
+        }.apply { minHeight = dp(32) }
+        bar.addView(barHandle)
+        barKeys.visibility = if (prefs.getBoolean(PREF_BAR_OPEN, true)) View.VISIBLE else View.GONE
+        return bar
+    }
+
+    private fun updateBarHandle() {
+        val open = barKeys.visibility == View.VISIBLE
+        val right = barSide() == "right"
+        barHandle.text = if (open == right) "›" else "‹"
+    }
+
+    private fun placeShortcutBar() {
+        val c = client
+        val side = barSide()
+        if (c == null || !c.keysEnabled || side == "off") {
+            shortcutBar.visibility = View.GONE
+            return
+        }
+        shortcutBar.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER_VERTICAL or (if (side == "right") Gravity.END else Gravity.START)
+        ).apply { setMargins(dp(6), 0, dp(6), 0) }
+        shortcutBar.visibility = View.VISIBLE
+        updateBarHandle()
+    }
+
+    /** Tap: on for the next tap or stroke (then off by itself); tap again: off.
+     *  Super on its own is a key press (opens Activities), like on a keyboard. */
+    private fun tapModifier(sym: Int) {
+        val c = client ?: return
+        val st = modState[sym] ?: 0
+        if (st != 0) {
+            c.sendKey(sym, false)
+            modState[sym] = 0
+        } else if (sym == XK_SUPER) {
+            combo(XK_SUPER)
+            return
+        } else {
+            c.sendKey(sym, true)
+            modState[sym] = 1
+        }
+        paintModifier(sym)
+    }
+
+    /** Press and hold: keep the key on until it's tapped again. */
+    private fun lockModifier(sym: Int) {
+        val c = client ?: return
+        if ((modState[sym] ?: 0) == 0) c.sendKey(sym, true)
+        modState[sym] = 2
+        paintModifier(sym)
+        Toast.makeText(this, "Locked on. Tap to release.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun paintModifier(sym: Int) {
+        val v = modViews[sym] ?: return
+        val st = modState[sym] ?: 0
+        (v.background as GradientDrawable).setColor(when (st) {
+            1 -> 0xFF1E3A8A.toInt()       // on for the next action
+            2 -> 0xFF2563EB.toInt()       // locked
+            else -> Color.TRANSPARENT
+        })
+        v.paintFlags = if (st == 2) v.paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+        else v.paintFlags and android.graphics.Paint.UNDERLINE_TEXT_FLAG.inv()
+    }
+
+    /** Press keys in order, release in reverse. Modifiers the user holds stay held. */
+    private fun combo(vararg syms: Int) {
+        val c = client ?: return
+        val held = modState.filterValues { it != 0 }.keys
+        val extra = syms.filter { it !in held }
+        for (s in extra) c.sendKey(s, true)
+        for (s in extra.reversed()) c.sendKey(s, false)
+        releaseOnceModifiers()
+    }
+
+    private fun releaseOnceModifiers() {
+        val c = client ?: return
+        for ((sym, st) in modState) if (st == 1) {
+            c.sendKey(sym, false)
+            modState[sym] = 0
+            runOnUiThread { paintModifier(sym) }
+        }
+    }
+
+    private fun releaseAllModifiers() {
+        val c = client
+        for ((sym, st) in modState) if (st != 0) {
+            c?.sendKey(sym, false)
+            modState[sym] = 0
+            paintModifier(sym)
+        }
+    }
+
     private fun screenSize(): Pair<Int, Int> {
         if (Build.VERSION.SDK_INT >= 30) {
             val b = windowManager.maximumWindowMetrics.bounds
@@ -711,5 +893,13 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         private const val PEN_FLAG_BUTTON1 = 2
         private const val PEN_FLAG_BUTTON2 = 4
         private const val PALM_GRACE_MS = 500L
+        private const val PREF_BAR = "shortcut_bar"          // left / right / off
+        private const val PREF_BAR_OPEN = "shortcut_bar_open"
+        private const val XK_CONTROL = 0xffe3
+        private const val XK_SHIFT = 0xffe1
+        private const val XK_ALT = 0xffe9
+        private const val XK_SUPER = 0xffeb
+        private const val XK_ESCAPE = 0xff1b
+        private const val XK_Z = 0x7a
     }
 }

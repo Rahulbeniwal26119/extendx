@@ -16,3 +16,4 @@ signing.properties
 !.env.example
 *.apk
 /host/usb/extendx-usb
+docs/video/build/
