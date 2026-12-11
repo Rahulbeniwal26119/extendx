@@ -33,5 +33,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Use this version's section of CHANGELOG.md as the release notes.
+          awk -v v="$(cat VERSION)" '/^## /{p=($2==v); next} p' CHANGELOG.md > notes.md
+          if [ -s notes.md ]; then notes="--notes-file=notes.md"; else notes="--generate-notes"; fi
           gh release create "$GITHUB_REF_NAME" dist/*.deb dist/SHA256SUMS \
-            --draft --title "ExtendX $GITHUB_REF_NAME" --generate-notes
+            --draft --title "ExtendX $GITHUB_REF_NAME" "$notes"
