@@ -440,6 +440,7 @@ class ExtendXApp(Adw.Application):
             return
         self.release_background()
         self.win.present()
+        self.clear_notifications()     # the window is open: nothing left to point at
 
     def hold_in_background(self):
         if not self.held:
@@ -457,7 +458,7 @@ class ExtendXApp(Adw.Application):
             self.hold_in_background()
             if not self.told_background:
                 self.told_background = True
-                self.notify("ExtendX is still running",
+                self.notify("background", "ExtendX is still running",
                             "Your device can connect at any time. Open ExtendX to stop it.")
             return True     # keep the window, just hidden
         self.host.stop()
@@ -520,24 +521,30 @@ class ExtendXApp(Adw.Application):
             self.device = dict(ev)
         elif kind == "streaming":
             if self.device is not None:
+                switched = self.state == "connected"   # a mode switch restarts the stream
                 self.device.update(ev)
                 self.device["live"] = ""
                 self.set_state("connected")
-                if not self.win.get_visible():
-                    self.notify(f"{self.device.get('name', 'Device')} connected",
-                                "It's now an extra display.")
+                if not switched and not self.win.get_visible():
+                    self.notify("connected", f"{self.device.get('name', 'Device')} connected",
+                                "It's mirroring your screen." if ev.get("mode") == "mirror"
+                                else "It's now an extra display.")
         elif kind in ("resized", "fps"):
             if self.device is not None:
                 self.device.update(ev)
                 self.render()
         elif kind == "stats":
             if self.device is not None and self.state == "connected":
-                self.device["live"] = f"{ev.get('fps', 0)} fps  ·  {ev.get('mbit', 0)} Mbit/s"
+                live = f"{ev.get('fps', 0)} fps  ·  {ev.get('mbit', 0)} Mbit/s"
+                if ev.get("rtt") is not None:
+                    live += f"  ·  link {ev['rtt']:.0f} ms"
+                self.device["live"] = live
                 self.render()
         elif kind == "disconnected":
             if self.device and ev.get("address") == self.device.get("address"):
                 name = self.device.get("name", "Device")
                 self.device = None
+                self.clear_notifications("connected")
                 self.set_state("waiting")
                 self.win.toast(f"{name} disconnected")
                 if self.pending_restart:
@@ -548,6 +555,7 @@ class ExtendXApp(Adw.Application):
         elif kind == "usb_device":
             self.show_usb_prompt(ev)
         elif kind == "pair_done":
+            self.clear_notifications("pair")
             if self.pair_dialog is not None:
                 self.pair_dialog.force_close()
                 self.pair_dialog = None
@@ -606,6 +614,8 @@ class ExtendXApp(Adw.Application):
             d = self.device
             link = "USB cable" if d.get("link") == "usb" else self.device_link(d.get("address", ""))
             sub = f"{d.get('width')} × {d.get('height')}  ·  {d.get('fps')} Hz  ·  via {link}"
+            if d.get("mode") == "mirror":
+                sub = f"Mirroring your screen  ·  {sub}"
             w.show_state(s, f"Connected to {d.get('name', 'device')}", sub, d.get("live", ""))
         elif s == "error":
             w.show_state(s, "Something Went Wrong", self.error or "")
@@ -642,7 +652,7 @@ class ExtendXApp(Adw.Application):
         self.release_background()
         self.win.present()
         dlg.present(self.win)
-        self.notify(f"Pair with {name}?", f"Enter PIN {pin} on the device.")
+        self.notify("pair", f"Pair with {name}?", f"Enter PIN {pin} on the device.")
 
     # --- USB cable (accessory mode)
     def show_usb_prompt(self, ev):
@@ -659,6 +669,7 @@ class ExtendXApp(Adw.Application):
         dlg.set_close_response("later")
 
         def on_response(_d, response):
+            self.clear_notifications("usb")
             if response == "allow":
                 self.host.send(f"usb_allow {serial}")
                 self.win.toast(f"Switching {name} to display mode…")
@@ -669,7 +680,7 @@ class ExtendXApp(Adw.Application):
         self.release_background()
         self.win.present()
         dlg.present(self.win)
-        self.notify(f"Use {name} as a display?", "Open ExtendX to choose.")
+        self.notify("usb", f"Use {name} as a display?", "Open ExtendX to choose.")
 
     def forget(self, device_id, name):
         forget_device(device_id)
@@ -711,12 +722,19 @@ class ExtendXApp(Adw.Application):
                 subprocess.Popen(cmd, start_new_session=True)
                 return
 
-    def notify(self, title, body):
+    def notify(self, key, title, body):
+        """One notification per kind: a new one replaces the last instead of piling up
+        (the dock shows unread notifications as a number on the icon)."""
         n = Gio.Notification.new(title)
         if body:
             n.set_body(body)
         n.set_icon(Gio.ThemedIcon.new("extendx"))
-        self.send_notification(None, n)
+        self.send_notification(key, n)
+
+    def clear_notifications(self, *keys):
+        """Withdraw notifications that no longer apply (all of them with no keys)."""
+        for key in keys or ("background", "connected", "pair", "usb"):
+            self.withdraw_notification(key)
 
     def on_about(self, *_):
         about = Adw.AboutDialog(

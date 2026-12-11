@@ -33,9 +33,10 @@ import kotlin.concurrent.thread
  *   -> {"proof": hex(HMAC-SHA256(key, "extendx-auth:" + nonce))}   if paired, else {"pair":true}
  *   <- {"auth":"pin","tries"[,"wrong"]}  ->  {"pin":"123456"} or {"cancel":true}  (PIN shown on the computer)
  *   <- {"auth":"paired","key"}           (store it: proves this device next time)
- *   <- {"codec","width","height"} + "\n"   (or {"error"})
+ *   <- {"codec","width","height","mode","modes"} + "\n"   (or {"error"})
  *   <- frames: u32 length, u8 flags (1 = keyframe, 2 = config JSON {codec,width,height}), u64 pts_us, payload
- *   -> input:  u8 type (1 touch, 2 keyframe request, 3 frame ack, 4 resize w=x h=y, 5 fps, 6 bye, 7 ping),
+ *   -> input:  u8 type (1 touch, 2 keyframe request, 3 frame ack, 4 resize w=x h=y, 5 fps, 6 bye, 7 ping,
+ *              8 mode x=0 extend / x=1 mirror),
  *              u8 action, u8 slot, f32 x, f32 y
  *      Every received frame is acked; the host keeps at most a few frames in flight,
  *      so a slow link drops frames instead of building up seconds of lag.
@@ -53,6 +54,8 @@ class StreamClient(
     private val pairing: PairingStore? = null,
     /** Stream over the USB cable (accessory mode) instead of the network. */
     private val usb: UsbLink? = null,
+    /** Mirror the computer's screen instead of adding a display. */
+    private val mirror: Boolean = false,
 ) {
     /** Keys from pairing, one per computer. */
     interface PairingStore {
@@ -71,6 +74,8 @@ class StreamClient(
         fun onStatus(text: String)
         fun onStarted(width: Int, height: Int)
         fun onFirstFrame()
+        /** A resize / mode switch asked for earlier has taken effect (new stream arrived). */
+        fun onChangeApplied() {}
         fun onClosed(error: String?)
         /** Cursor hotspot position in stream pixels (called on the network thread). */
         fun onCursor(x: Int, y: Int, visible: Boolean) {}
@@ -90,11 +95,25 @@ class StreamClient(
     @Volatile private var codec: MediaCodec? = null
     @Volatile private var decoderGen = 0
     @Volatile private var shownFirst = false
+    /** When a resize or mode switch was asked for (0 = none pending). */
+    @Volatile private var changeRequestedAt = 0L
     private var render: Thread? = null
 
     /** Counters for the on-screen FPS overlay (read and diffed once a second). */
     val renderedFrames = AtomicInteger()
     val receivedBytes = AtomicLong()
+    /** Decoder delay: time from handing a frame to the decoder until it comes out (sum, count). */
+    val decodeNanos = AtomicLong()
+    val decodedFrames = AtomicInteger()
+    val worstDecodeNanos = AtomicLong()
+    private val queuedAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    /** Mirroring the computer's screen (true) or extending it (false). */
+    @Volatile var mirroring = false
+        private set
+    /** The computer can switch between extending and mirroring (newer hosts only). */
+    @Volatile var canMirror = false
+        private set
 
     /** Size of the display currently being streamed. */
     @Volatile var streamW = 0
@@ -129,10 +148,20 @@ class StreamClient(
     private fun ack() = send(3, 0, 0, 0f, 0f)
 
     /** Ask the computer to resize the virtual monitor; it answers with a config packet. */
-    fun requestResize(w: Int, h: Int) = send(4, 0, 0, w.toFloat(), h.toFloat())
+    fun requestResize(w: Int, h: Int) {
+        changeRequestedAt = android.os.SystemClock.elapsedRealtime()
+        send(4, 0, 0, w.toFloat(), h.toFloat())
+    }
 
     /** Ask the computer for a different frame rate (it restarts capture at that rate). */
     fun requestFps(fps: Int) = send(5, 0, 0, fps.toFloat(), 0f)
+
+    /** Switch between mirroring the computer's screen and extending it (same connection). */
+    fun requestMode(mirror: Boolean) {
+        mirroring = mirror
+        changeRequestedAt = android.os.SystemClock.elapsedRealtime()
+        send(8, 0, 0, if (mirror) 1f else 0f, 0f)
+    }
 
     private fun send(type: Int, action: Int, slot: Int, x: Float, y: Float) {
         if (!running) return
@@ -177,6 +206,7 @@ class StreamClient(
                 .put("device_id", deviceId)
                 .put("auth", true)
                 .put("heartbeat", true) // ping every second, so the computer notices if we vanish
+                .put("mode", if (mirror) "mirror" else "extend")
             if (usb != null) hello.put("link", "usb")
             writeLine(hello)
             if (usb != null) {
@@ -196,6 +226,10 @@ class StreamClient(
             val header = authenticate(input)
             listener.onStatus(if (usb != null) "Adding display…" else "Adding display on $host…")
             if (header.has("error")) throw IOException(header.getString("error"))
+            mirroring = header.optString("mode") == "mirror"
+            canMirror = header.optJSONArray("modes")?.let { m ->
+                (0 until m.length()).any { m.optString(it) == "mirror" }
+            } ?: false
             mime = if (header.getString("codec") == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8
             else MediaFormat.MIMETYPE_VIDEO_AVC
             startDecoder(header.getInt("width"), header.getInt("height"))
@@ -248,6 +282,15 @@ class StreamClient(
                 }
 
                 val key = (flags and FLAG_KEYFRAME) != 0
+                // The computer restarts its encoder for a resize or mode switch, and the new
+                // stream opens with a keyframe. The size may not change (a mirrored picture is
+                // never enlarged), so this, not a new decoder, says the change is done.
+                // Keyframes in the first moment may still be from the old stream.
+                val asked = changeRequestedAt
+                if (key && asked != 0L && android.os.SystemClock.elapsedRealtime() - asked > 250) {
+                    changeRequestedAt = 0L
+                    listener.onChangeApplied()
+                }
                 if (waitingForKey && !key) continue
                 waitingForKey = false
 
@@ -267,6 +310,8 @@ class StreamClient(
                     continue
                 }
                 buf.put(frame, 0, len)
+                if (queuedAt.size > 256) queuedAt.clear()
+                queuedAt[pts] = System.nanoTime()
                 c.queueInputBuffer(idx, 0, len, pts, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             }
         } catch (e: Exception) {
@@ -285,7 +330,7 @@ class StreamClient(
     }
 
     private fun startDecoder(w: Int, h: Int) {
-        val format = MediaFormat.createVideoFormat(mime, w, h).apply {
+        fun format(topSpeed: Boolean) = MediaFormat.createVideoFormat(mime, w, h).apply {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(w * h, 2 shl 20))
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
@@ -296,10 +341,22 @@ class StreamClient(
             setInteger("vendor.low-latency.enable", 1)                     // MediaTek / Amlogic
             setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
             setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-rdy", -1)
+            // Top speed: otherwise the decoder clocks down between sparse frames (typing sends
+            // one frame per key) and each lone frame decodes slowly.
+            if (topSpeed) setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
         }
-        val c = pickDecoder(mime)
-        c.configure(format, surface, null, 0)
-        c.start()
+        var c = pickDecoder(mime)
+        try {
+            c.configure(format(topSpeed = true), surface, null, 0)
+            c.start()
+        } catch (e: Exception) {
+            // Some decoders refuse an operating rate they can't promise: use the defaults.
+            Log.w(TAG, "decoder refused top speed, using defaults", e)
+            try { c.release() } catch (_: Exception) {}
+            c = pickDecoder(mime)
+            c.configure(format(topSpeed = false), surface, null, 0)
+            c.start()
+        }
         codec = c
         shownFirst = false // report the first frame of every decoder (initial + after resize)
         streamW = w
@@ -329,6 +386,12 @@ class StreamClient(
                 break
             }
             if (i >= 0) {
+                queuedAt.remove(info.presentationTimeUs)?.let { t ->
+                    val d = System.nanoTime() - t
+                    decodeNanos.addAndGet(d)
+                    decodedFrames.incrementAndGet()
+                    worstDecodeNanos.accumulateAndGet(d) { a, b -> maxOf(a, b) }
+                }
                 try {
                     // If more decoded frames are already waiting, skip straight to the newest one.
                     var latest = i

@@ -12,8 +12,12 @@
  *     then encoded with a GStreamer pipeline fragment supplied by the host.
  *
  * Usage:
- *   extendx-capture --node ID --width W --height H --fps F --encode "GST FRAGMENT"
+ *   extendx-capture --node ID --width W --height H --fps F [--mirror] --encode "GST FRAGMENT"
  * The fragment takes raw video and must output H.264 byte-stream AUs (or VP8 frames).
+ * Without --mirror, W x H is the size asked of GNOME (it becomes the virtual monitor's size).
+ * With --mirror the stream is an existing monitor whose size GNOME decides; W x H is then a
+ * box the picture is scaled down to fit (aspect kept, never enlarged), and cursor updates
+ * are scaled to match.
  *
  * stdout: messages = u8 type, u32 payload length (little-endian), payload:
  *   1 VIDEO   u8 flags (1 = keyframe), u64 pts_us, encoded data
@@ -21,6 +25,7 @@
  *   3 SPRITE  i32 hot_x, i32 hot_y, u32 w, u32 h, w*h*4 bytes RGBA
  *   4 FORMAT  u32 width, u32 height             (after negotiation)
  *   5 STATS   u32 frames from GNOME, u32 frames encoded, u32 cursor updates (last second)
+ *   6 SOURCE  u32 width, u32 height             (--mirror: the monitor's own size; touches map to it)
  * stdin: 'K' = request a keyframe. EOF = exit.
  */
 #include <errno.h>
@@ -46,6 +51,7 @@
 #define MSG_SPRITE 3
 #define MSG_FORMAT 4
 #define MSG_STATS 5
+#define MSG_SOURCE 6
 
 static uint32_t n_pw_frames, n_encoded, n_cursor; /* counters, reset every second */
 
@@ -58,7 +64,8 @@ struct app {
     struct spa_hook stream_listener;
     struct spa_video_info_raw info;
     int width, height, fps;
-    GstElement *pipeline, *appsrc, *appsink;
+    int mirror, box_w, box_h, out_w, out_h; /* --mirror: fit box and scaled output size */
+    GstElement *pipeline, *appsrc, *appsink, *fit;
     int cursor_x, cursor_y, cursor_visible;
     int have_cursor_state;
 };
@@ -92,7 +99,43 @@ static void emit(uint8_t type, const void *a, uint32_t alen, const void *b, uint
 }
 
 /* ---------------------------------------------------------------- cursor */
+/* Source pixels -> output pixels (differs only when a mirrored monitor is scaled down). */
+static int to_out_x(struct app *app, int v) {
+    return app->mirror && app->width > 0 ? (int)((int64_t)v * app->out_w / app->width) : v;
+}
+static int to_out_y(struct app *app, int v) {
+    return app->mirror && app->height > 0 ? (int)((int64_t)v * app->out_h / app->height) : v;
+}
+
+/* Box-filter downscale of an RGBA image (alpha-weighted, so edges don't darken). */
+static uint8_t *shrink_rgba(const uint8_t *src, uint32_t w, uint32_t h, uint32_t dw, uint32_t dh) {
+    uint8_t *dst = malloc((size_t)dw * dh * 4);
+    for (uint32_t dy = 0; dy < dh; dy++) {
+        uint32_t y0 = dy * h / dh, y1 = (dy + 1) * h / dh;
+        if (y1 <= y0) y1 = y0 + 1;
+        for (uint32_t dx = 0; dx < dw; dx++) {
+            uint32_t x0 = dx * w / dw, x1 = (dx + 1) * w / dw;
+            if (x1 <= x0) x1 = x0 + 1;
+            uint64_t r = 0, g = 0, b = 0, a = 0, n = 0;
+            for (uint32_t y = y0; y < y1; y++)
+                for (uint32_t x = x0; x < x1; x++) {
+                    const uint8_t *p = src + ((size_t)y * w + x) * 4;
+                    r += (uint64_t)p[0] * p[3]; g += (uint64_t)p[1] * p[3]; b += (uint64_t)p[2] * p[3];
+                    a += p[3]; n++;
+                }
+            uint8_t *d = dst + ((size_t)dy * dw + dx) * 4;
+            d[0] = a ? (uint8_t)(r / a) : 0;
+            d[1] = a ? (uint8_t)(g / a) : 0;
+            d[2] = a ? (uint8_t)(b / a) : 0;
+            d[3] = (uint8_t)(a / n);
+        }
+    }
+    return dst;
+}
+
 static void emit_cursor(struct app *app, int x, int y, int visible) {
+    x = to_out_x(app, x);
+    y = to_out_y(app, y);
     if (app->have_cursor_state && x == app->cursor_x && y == app->cursor_y &&
         visible == app->cursor_visible)
         return;
@@ -134,8 +177,23 @@ static void handle_cursor(struct app *app, struct spa_meta_cursor *mc) {
                     }
                 }
             }
-            uint8_t hdr[16];
             int32_t hx = mc->hotspot.x, hy = mc->hotspot.y;
+            if (app->mirror && app->width > 0 && app->out_w < app->width) {
+                /* The picture is scaled down: scale the cursor image the same way. */
+                uint32_t dw = (uint32_t)((uint64_t)w * app->out_w / app->width);
+                uint32_t dh = (uint32_t)((uint64_t)h * app->out_h / app->height);
+                if (dw < 1) dw = 1;
+                if (dh < 1) dh = 1;
+                uint8_t *small = shrink_rgba(rgba, w, h, dw, dh);
+                free(rgba);
+                rgba = small;
+                hx = to_out_x(app, hx);
+                hy = to_out_y(app, hy);
+                w = dw;
+                h = dh;
+                n = (size_t)w * h * 4;
+            }
+            uint8_t hdr[16];
             memcpy(hdr, &hx, 4);
             memcpy(hdr + 4, &hy, 4);
             memcpy(hdr + 8, &w, 4);
@@ -176,14 +234,35 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
     app->width = app->info.size.width;
     app->height = app->info.size.height;
 
+    uint32_t wh[2] = {(uint32_t)app->width, (uint32_t)app->height};
+    if (app->mirror) {
+        /* Fit the monitor into the box, keeping its shape; never enlarge. Even sizes
+         * keep 4:2:0 encoders happy. */
+        double s = 1.0;
+        if (app->width > app->box_w) s = (double)app->box_w / app->width;
+        if (app->height * s > app->box_h) s = (double)app->box_h / app->height;
+        app->out_w = ((int)(app->width * s + 0.5)) & ~1;
+        app->out_h = ((int)(app->height * s + 0.5)) & ~1;
+        if (app->out_w < 2) app->out_w = 2;
+        if (app->out_h < 2) app->out_h = 2;
+        GstCaps *fit = gst_caps_new_simple("video/x-raw", "width", G_TYPE_INT, app->out_w,
+                                           "height", G_TYPE_INT, app->out_h,
+                                           "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
+        g_object_set(app->fit, "caps", fit, NULL);
+        gst_caps_unref(fit);
+        emit(MSG_SOURCE, wh, 8, NULL, 0);
+        wh[0] = (uint32_t)app->out_w;
+        wh[1] = (uint32_t)app->out_h;
+        fprintf(stderr, "mirroring %dx%d, sent as %dx%d\n", app->width, app->height,
+                app->out_w, app->out_h);
+    }
+
     GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, fmt,
                                         "width", G_TYPE_INT, app->width,
                                         "height", G_TYPE_INT, app->height,
                                         "framerate", GST_TYPE_FRACTION, 0, 1, NULL);
     gst_app_src_set_caps(GST_APP_SRC(app->appsrc), caps);
     gst_caps_unref(caps);
-
-    uint32_t wh[2] = {(uint32_t)app->width, (uint32_t)app->height};
     emit(MSG_FORMAT, wh, 8, NULL, 0);
 
     uint8_t buffer[1024];
@@ -328,7 +407,8 @@ int main(int argc, char *argv[]) {
     static struct option opts[] = {
         {"node", required_argument, 0, 'n'}, {"width", required_argument, 0, 'w'},
         {"height", required_argument, 0, 'h'}, {"fps", required_argument, 0, 'f'},
-        {"encode", required_argument, 0, 'e'}, {0, 0, 0, 0}};
+        {"encode", required_argument, 0, 'e'}, {"mirror", no_argument, 0, 'm'},
+        {0, 0, 0, 0}};
     int c;
     while ((c = getopt_long(argc, argv, "", opts, NULL)) != -1) {
         switch (c) {
@@ -337,22 +417,30 @@ int main(int argc, char *argv[]) {
         case 'h': app.height = atoi(optarg); break;
         case 'f': app.fps = atoi(optarg); break;
         case 'e': encode = optarg; break;
+        case 'm': app.mirror = 1; break;
         default: return 2;
         }
     }
     if (!node || app.width <= 0 || app.height <= 0 || !encode) {
-        fprintf(stderr, "usage: extendx-capture --node ID --width W --height H [--fps F] --encode FRAGMENT\n");
+        fprintf(stderr, "usage: extendx-capture --node ID --width W --height H [--fps F] [--mirror] "
+                        "--encode FRAGMENT\n");
         return 2;
     }
     int want_w = app.width, want_h = app.height;
+    app.box_w = want_w;
+    app.box_h = want_h;
 
     gst_init(&argc, &argv);
     pw_init(&argc, &argv);
 
+    /* Mirroring: scale to the box (the caps are set once GNOME says the monitor's size;
+     * if it already fits, videoscale passes frames through untouched). */
+    const char *scale = app.mirror
+        ? "videoscale method=bilinear add-borders=false n-threads=4 ! capsfilter name=fit ! " : "";
     gchar *desc = g_strdup_printf(
         "appsrc name=src is-live=true do-timestamp=true format=time block=false max-buffers=2 "
-        "leaky-type=downstream ! queue max-size-buffers=1 leaky=downstream ! %s ! "
-        "appsink name=sink sync=false max-buffers=4", encode);
+        "leaky-type=downstream ! queue max-size-buffers=1 leaky=downstream ! %s%s ! "
+        "appsink name=sink sync=false max-buffers=4", scale, encode);
     GError *err = NULL;
     app.pipeline = gst_parse_launch(desc, &err);
     g_free(desc);
@@ -362,6 +450,7 @@ int main(int argc, char *argv[]) {
     }
     app.appsrc = gst_bin_get_by_name(GST_BIN(app.pipeline), "src");
     app.appsink = gst_bin_get_by_name(GST_BIN(app.pipeline), "sink");
+    if (app.mirror) app.fit = gst_bin_get_by_name(GST_BIN(app.pipeline), "fit");
     GstAppSinkCallbacks cbs = {0};
     cbs.new_sample = on_new_sample;
     gst_app_sink_set_callbacks(GST_APP_SINK(app.appsink), &cbs, &app, NULL);
@@ -383,17 +472,24 @@ int main(int argc, char *argv[]) {
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
     const struct spa_pod *params[1];
     /* No modifier => GNOME picks shared-memory buffers (DMA-BUF tears on NVIDIA). The
-     * size we ask for becomes the virtual monitor's size. */
-    params[0] = spa_pod_builder_add_object(&b,
-        SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+     * size we ask for becomes the virtual monitor's size. A mirrored monitor has its own
+     * size, so then any size is accepted. */
+    struct spa_pod_frame f;
+    spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+    spa_pod_builder_add(&b,
         SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
         SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
         SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx,
             SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_RGBA),
-        SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&SPA_RECTANGLE(want_w, want_h)),
         SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&SPA_FRACTION(0, 1)),
         SPA_FORMAT_VIDEO_maxFramerate, SPA_POD_CHOICE_RANGE_Fraction(
-            &SPA_FRACTION(app.fps, 1), &SPA_FRACTION(0, 1), &SPA_FRACTION(app.fps, 1)));
+            &SPA_FRACTION(app.fps, 1), &SPA_FRACTION(0, 1), &SPA_FRACTION(app.fps, 1)), 0);
+    if (app.mirror)
+        spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(
+            &SPA_RECTANGLE(want_w, want_h), &SPA_RECTANGLE(1, 1), &SPA_RECTANGLE(16384, 16384)), 0);
+    else
+        spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&SPA_RECTANGLE(want_w, want_h)), 0);
+    params[0] = spa_pod_builder_pop(&b, &f);
     app.width = 0; /* set again when the format is negotiated */
 
     if (pw_stream_connect(app.stream, PW_DIRECTION_INPUT, node,

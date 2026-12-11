@@ -29,6 +29,11 @@ extendx run --name "My Laptop" --fps 60 --bitrate 20000 --stats
 `--name` (or `EXTENDX_NAME`) changes the computer name shown on Android; by default it uses
 the computer's hostname. Bitrate is in kbit/s.
 
+Mirroring shows the primary monitor by default. `--mirror-monitor eDP-1` picks another one by
+connector name: `ls /sys/class/drm` lists them, for example `card1-eDP-1` is `eDP-1`.
+`--mirror` mirrors for every device, whatever the app asks. Mirroring needs the native
+capture helper; without it, ExtendX falls back to adding a display.
+
 ## Still stuck?
 
 [Open a support question](https://github.com/Rahulbeniwal26119/extendx/issues/new?template=question.yml) with your ExtendX version, Linux distribution, GNOME version, Android model/version, and connection type. For reproducible failures, use the bug-report template. Remove hostnames, serial numbers, private addresses, pairing keys, and unrelated content before sharing logs or screenshots.
