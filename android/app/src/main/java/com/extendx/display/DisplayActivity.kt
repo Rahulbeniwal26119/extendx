@@ -3,6 +3,7 @@ package com.extendx.display
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -50,6 +51,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyOrientation()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {
@@ -89,6 +91,10 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         root.addView(menuButton)
         setContentView(root)
         root.post { placeMenuButton() }
+        // Turned the device (or the window changed size): refit, and reshape the monitor.
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) root.post { onRootResized() }
+        }
         updateFpsVisibility()
         hideSystemBars()
     }
@@ -101,7 +107,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
     // --- surface lifecycle drives the connection (like plugging the monitor in / out)
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (client != null) return
-        val (w, h) = chosenResolution()
+        val (w, h) = wantedSize(prefs.getBoolean(PREF_MIRROR, false))
         val acc: android.hardware.usb.UsbAccessory? = if (Build.VERSION.SDK_INT >= 33)
             intent.getParcelableExtra(EXTRA_ACCESSORY, android.hardware.usb.UsbAccessory::class.java)
         else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_ACCESSORY)
@@ -147,7 +153,10 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
     // --- StreamClient.Listener (called from background threads)
     override fun onStatus(text: String) = runOnUiThread { status.text = text }
 
-    override fun onStarted(width: Int, height: Int) = runOnUiThread { fitSurface(width, height) }
+    override fun onStarted(width: Int, height: Int) = runOnUiThread {
+        fitSurface(width, height)
+        syncOrientation()
+    }
 
     override fun onFirstFrame() = runOnUiThread {
         status.visibility = View.GONE
@@ -249,10 +258,94 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         return widths.map { w -> w to ((w.toLong() * nh / nw).toInt() and 1.inv()) }
     }
 
-    /** Resolution remembered from last time (0 = native). */
+    /** Resolution remembered from last time (0 = native), landscape. */
     private fun chosenResolution(): Pair<Int, Int> {
         val saved = prefs.getInt(PREF_WIDTH, 0)
         return resolutionChoices().firstOrNull { it.first == saved } ?: nativeSize()
+    }
+
+    /** The screen is taller than wide right now. */
+    private fun isUpright(): Boolean = screenSize().let { (w, h) -> h > w }
+
+    /** Size to ask for: shaped like the screen when extending. Mirroring shows the computer's
+     *  own (wide) screen, so it always asks for a landscape box. */
+    private fun wantedSize(mirror: Boolean): Pair<Int, Int> {
+        val (w, h) = chosenResolution()
+        return if (!mirror && isUpright()) h to w else w to h
+    }
+
+    // --- orientation
+    /** Default: follow how the device is held (and the system's rotation lock). */
+    private fun orientation(): String = prefs.getString(PREF_ORIENT, "auto") ?: "auto"
+
+    private fun orientationLabel(o: String) = when (o) {
+        "portrait" -> "Portrait"
+        "auto" -> "Auto-rotate"
+        else -> "Landscape"
+    }
+
+    private fun applyOrientation() {
+        requestedOrientation = when (orientation()) {
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            "auto" -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER   // follows the rotation lock
+            else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    private fun showOrientationMenu() {
+        val c = client ?: return
+        val keys = listOf("auto", "landscape", "portrait")
+        val current = orientation()
+        val labels = listOf(
+            "Auto-rotate   (follows how you hold it)",
+            "Landscape   (always wide)",
+            "Portrait   (always tall)",
+        ).mapIndexed { i, l -> (if (keys[i] == current) "✓  " else "     ") + l }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Orientation")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val o = keys[which]
+                prefs.edit().putString(PREF_ORIENT, o).apply()
+                applyOrientation()
+                if (o == "portrait" && !c.canRotate) {
+                    // An older ExtendX on the computer always makes a landscape display.
+                    AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Portrait needs an update on the computer")
+                        .setMessage("The ExtendX running on the computer always makes a wide display, so " +
+                            "the picture will have black bars when this screen is upright. Update it, or " +
+                            "quit and reopen it if you just updated, then connect again.")
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
+            .show()
+    }
+
+    /** Portrait/landscape last asked of the computer and not yet applied (no repeat asks). */
+    private var askedUpright: Boolean? = null
+
+    /** Extending: make the computer's monitor the same shape as this screen (after a turn). */
+    private fun syncOrientation() {
+        val c = client ?: return
+        if (!c.canRotate || c.mirroring || c.streamW <= 0) return
+        val upright = isUpright()
+        if ((c.streamH > c.streamW) == upright) {
+            askedUpright = null
+            return
+        }
+        if (askedUpright == upright) return
+        askedUpright = upright
+        val (w, h) = wantedSize(false)
+        c.requestResize(w, h)
+        showSwitching(if (upright) "Turning to portrait…" else "Turning to landscape…")
+    }
+
+    private fun onRootResized() {
+        placeMenuButton()
+        val c = client ?: return
+        if (c.streamW > 0) fitSurface(c.streamW, c.streamH)
+        placeCursor()
+        syncOrientation()
     }
 
     private fun showMenu() {
@@ -261,6 +354,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         actions += "Mode:  ${if (c.mirroring) "Mirror screen" else "Extend display"}  ›" to { showModeMenu() }
         actions += "Resolution:  ${c.streamW} × ${c.streamH}  ›" to { showResolutionMenu() }
+        actions += "Orientation:  ${orientationLabel(orientation())}  ›" to { showOrientationMenu() }
         actions += "Frame rate:  ${chosenFps()} fps  ›" to { showFrameRateMenu() }
         if (c.keysEnabled) {
             actions += "Shortcut bar:  ${barSideLabel(barSide())}  ›" to { showShortcutBarMenu() }
@@ -399,11 +493,12 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         val choices = resolutionChoices()
         val (nw, _) = nativeSize()
         // Mirroring keeps the computer's shape, so the picture rarely matches a choice exactly.
-        val current = if (c.mirroring) chosenResolution().first else c.streamW
+        val current = if (c.mirroring) chosenResolution().first else maxOf(c.streamW, c.streamH)
+        val upright = !c.mirroring && c.canRotate && isUpright()   // portrait monitor: tall sizes
         val labels = choices.map { (w, h) ->
             val pct = (w * 100f / nw).roundToInt()
             val tag = if (w == nw) "native" else "$pct%"
-            (if (w == current) "✓  " else "     ") + "$w × $h   ($tag)"
+            (if (w == current) "✓  " else "     ") + (if (upright) "$h × $w" else "$w × $h") + "   ($tag)"
         }
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle(if (c.mirroring) "Largest picture size" else "Display resolution")
@@ -411,8 +506,8 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
                 val (w, h) = choices[which]
                 prefs.edit().putInt(PREF_WIDTH, if (w == nw) 0 else w).apply()
                 if (w != current) {
-                    c.requestResize(w, h)
-                    showSwitching("Switching to $w × $h…")
+                    if (upright) c.requestResize(h, w) else c.requestResize(w, h)
+                    showSwitching(if (upright) "Switching to $h × $w…" else "Switching to $w × $h…")
                 }
             }
             .show()
@@ -876,6 +971,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         const val EXTRA_PORT = "port"
         const val EXTRA_ACCESSORY = "accessory"
         private const val PREF_WIDTH = "res_width"
+        private const val PREF_ORIENT = "orientation"
         private const val PREF_BTN_X = "btn_x"
         private const val PREF_BTN_Y = "btn_y"
         private const val PREF_SHOW_FPS = "show_fps"
