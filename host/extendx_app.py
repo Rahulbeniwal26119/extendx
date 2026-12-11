@@ -21,6 +21,14 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk  # noqa: E402
 APP_ID = "com.extendx.ExtendX"
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOST = os.path.join(HERE, "extendx_host.py")
+UINPUT = "/dev/uinput"
+SYSTEM_RULES = "/usr/lib/udev/rules.d/70-extendx.rules"
+SOURCE_RULES = os.path.join(HERE, "..", "packaging", "linux", "70-extendx.rules")   # source checkout
+
+
+def pen_allowed():
+    """May ExtendX create its virtual pen (pressure and tilt)? Needs the udev rule."""
+    return os.access(UINPUT, os.W_OK)
 CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), "extendx")
 SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
 AUTOSTART_FILE = os.path.join(GLib.get_user_config_dir(), "autostart", APP_ID + ".desktop")
@@ -291,6 +299,16 @@ class MainWindow(Adw.ApplicationWindow):
         self.enc_row.connect("notify::selected",
                              lambda r, _: app.set_setting("encoder", keys[r.get_selected()]))
         group.add(self.enc_row)
+
+        # Pen pressure needs a one-time system permission (the .deb sets it up; a source
+        # checkout doesn't), so say so here and offer to fix it.
+        self.pen_row = Adw.ActionRow(title="Pen Pressure")
+        self.pen_btn = Gtk.Button(label="Enable…", valign=Gtk.Align.CENTER)
+        self.pen_btn.add_css_class("suggested-action")
+        self.pen_btn.connect("clicked", lambda *_: app.enable_pen())
+        self.pen_row.add_suffix(self.pen_btn)
+        group.add(self.pen_row)
+        self.refresh_pen()
         page.append(group)
 
         clamp = Adw.Clamp(maximum_size=560, child=page)
@@ -307,7 +325,15 @@ class MainWindow(Adw.ApplicationWindow):
     def _tick(self):
         if self.get_visible():
             self.refresh_addresses()
+            self.refresh_pen()
         return True
+
+    def refresh_pen(self):
+        on = pen_allowed()
+        self.pen_row.set_subtitle(
+            "On: a stylus draws with pressure and tilt, and resting your palm is ignored" if on else
+            "Off: your device's pen works like a finger. Turning it on needs your password once.")
+        self.pen_btn.set_visible(not on)
 
     def _on_close(self, *_):
         return self.app.on_window_close()
@@ -716,6 +742,51 @@ class ExtendXApp(Adw.Application):
                 pass
 
     # --- misc
+    def enable_pen(self):
+        """Install the udev rule as root (GNOME asks for the password), then apply it."""
+        src = SOURCE_RULES if os.path.isfile(SOURCE_RULES) else SYSTEM_RULES
+        if not os.path.isfile(src) or not shutil.which("pkexec"):
+            self.win.toast("Couldn't ask for permission here. See Troubleshooting in the docs.")
+            return
+        script = ('set -e; '
+                  '[ "$1" = "{dst}" ] || install -Dm644 "$1" "{dst}"; '
+                  'udevadm control --reload-rules; '
+                  'udevadm trigger --subsystem-match=misc --sysname-match=uinput --action=change; '
+                  'udevadm trigger --subsystem-match=usb --action=change; '
+                  'udevadm settle --timeout=5').format(dst=SYSTEM_RULES)
+        try:
+            proc = Gio.Subprocess.new(["pkexec", "/bin/sh", "-c", script, "sh", os.path.realpath(src)],
+                                      Gio.SubprocessFlags.NONE)
+        except GLib.Error as e:
+            self.win.toast(f"Couldn't ask for permission: {e.message}")
+            return
+        self.win.pen_btn.set_sensitive(False)
+
+        def done(p, res):
+            self.win.pen_btn.set_sensitive(True)
+            try:
+                p.wait_finish(res)
+            except GLib.Error:
+                pass
+            code = p.get_exit_status() if p.get_if_exited() else -1
+            if code in (126, 127):          # the password prompt was dismissed or refused
+                self.win.toast("Pen pressure was not turned on")
+                return
+            # The permission lands a moment after udev finishes.
+            def check(tries=[10]):
+                if pen_allowed():
+                    self.win.refresh_pen()
+                    self.win.toast("Pen pressure is on. Reconnect your device to use it.")
+                    return False
+                tries[0] -= 1
+                if tries[0] <= 0:
+                    self.win.refresh_pen()
+                    self.win.toast("Pen pressure is still off. Log out and back in, then try again.")
+                    return False
+                return True
+            GLib.timeout_add(300, check)
+        proc.wait_async(None, done)
+
     def open_display_settings(self):
         for cmd in (["gnome-control-center", "display"], ["gnome-control-center", "displays"]):
             if shutil.which(cmd[0]):

@@ -7,3 +7,7 @@ SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:ff4201:
 
 # A device in Android accessory mode (Google's accessory IDs), which carries the display.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d0[0-5]", TAG+="uaccess"
+
+# Pen pressure and tilt: ExtendX turns the device's pen into a virtual drawing tablet (uinput),
+# because GNOME's remote-desktop API has no pen input. Same access game-controller tools use.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

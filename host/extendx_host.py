@@ -18,6 +18,7 @@ Run with the *system* python (needs python3-gi + GStreamer), not a virtualenv:
 """
 import argparse
 import collections
+import fcntl
 import hmac
 import json
 import os
@@ -81,6 +82,11 @@ ACK_TIMEOUT = 8.0  # seconds without a frame ack before the device counts as gon
 HEARTBEAT_TIMEOUT = 5.0  # seconds of silence from a heartbeat-sending device before it counts as gone
 MSG_TOUCH, MSG_KEYFRAME, MSG_ACK, MSG_RESIZE, MSG_FPS, MSG_BYE, MSG_PING = 1, 2, 3, 4, 5, 6, 7  # resize: x=w y=h; fps: x
 MSG_MODE = 8   # x: 0 = extend (own monitor), 1 = mirror an existing monitor
+# Pen: MSG_PEN_AXES (action = tilt x, slot = tilt y, both signed degrees; x = pressure 0..1)
+# comes first, then MSG_PEN (action = PEN_*, slot = PEN_FLAG_* bits, x/y normalised 0..1).
+MSG_PEN, MSG_PEN_AXES = 9, 10
+PEN_HOVER, PEN_DOWN, PEN_MOVE, PEN_UP, PEN_LEAVE = 0, 1, 2, 3, 4
+PEN_FLAG_ERASER, PEN_FLAG_BUTTON1, PEN_FLAG_BUTTON2 = 1, 2, 4
 # Frames sent but not yet acknowledged by the phone. Bounding this keeps latency low:
 # a slow link drops frames instead of piling them up in socket buffers (bufferbloat).
 MAX_INFLIGHT = 3
@@ -287,6 +293,120 @@ class VirtualMonitor:
             self._rd("NotifyTouchUp", "(u)", (slot,))
 
 
+# --------------------------------------------------------------------------- pen (uinput)
+# GNOME's RemoteDesktop API has touch but no pen, so a pen becomes a virtual drawing tablet
+# made with uinput. Needs write access to /dev/uinput (the udev rule gives it to the person
+# at the computer). Without it, the device's pen simply works like a finger.
+UINPUT = "/dev/uinput"
+UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT, UI_SET_PROPBIT = 0x40045564, 0x40045565, 0x40045567, 0x4004556E
+UI_DEV_SETUP, UI_ABS_SETUP, UI_DEV_CREATE, UI_DEV_DESTROY = 0x405C5503, 0x401C5504, 0x5501, 0x5502
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+ABS_X, ABS_Y, ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y = 0x00, 0x01, 0x18, 0x1A, 0x1B
+BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2 = 0x140, 0x141, 0x14A, 0x14B, 0x14C
+BUS_VIRTUAL, INPUT_PROP_POINTER = 0x06, 0
+PEN_RANGE, PRESSURE_MAX = 65535, 4095
+
+
+class PenDevice:
+    """A virtual pen tablet. Like an unmapped drawing tablet, GNOME spreads its area over
+    the whole desktop, so positions are converted using the monitor layout."""
+
+    def __init__(self):
+        self.fd = os.open(UINPUT, os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
+            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_ABS)
+            for key in (BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2):
+                fcntl.ioctl(self.fd, UI_SET_KEYBIT, key)
+            fcntl.ioctl(self.fd, UI_SET_PROPBIT, INPUT_PROP_POINTER)
+            # code, then input_absinfo: value, min, max, fuzz, flat, resolution (units per mm)
+            for code, lo, hi, res in ((ABS_X, 0, PEN_RANGE, 100), (ABS_Y, 0, PEN_RANGE, 100),
+                                      (ABS_PRESSURE, 0, PRESSURE_MAX, 0),
+                                      (ABS_TILT_X, -64, 63, 57), (ABS_TILT_Y, -64, 63, 57)):
+                fcntl.ioctl(self.fd, UI_SET_ABSBIT, code)
+                fcntl.ioctl(self.fd, UI_ABS_SETUP, struct.pack("<H2xiiiiii", code, 0, lo, hi, 0, 0, res))
+            fcntl.ioctl(self.fd, UI_DEV_SETUP,
+                        struct.pack("<HHHH80sI", BUS_VIRTUAL, 0x1209, 0xE7E1, 1, b"ExtendX Pen", 0))
+            fcntl.ioctl(self.fd, UI_DEV_CREATE)
+        except OSError:
+            os.close(self.fd)
+            raise
+        self.tool = None          # BTN_TOOL_PEN / BTN_TOOL_RUBBER while in range
+        self.lock = threading.Lock()
+
+    def _emit(self, events):
+        data = b"".join(struct.pack("llHHi", 0, 0, t, c, v) for t, c, v in events)
+        try:
+            os.write(self.fd, data + struct.pack("llHHi", 0, 0, EV_SYN, 0, 0))
+        except OSError:
+            pass
+
+    def update(self, action, flags, ax, ay, pressure, tilt_x, tilt_y):
+        """ax, ay: position on the whole desktop, 0..1."""
+        tool = BTN_TOOL_RUBBER if flags & PEN_FLAG_ERASER else BTN_TOOL_PEN
+        with self.lock:
+            if action == PEN_LEAVE:
+                self._leave()
+                return
+            if self.tool is not None and self.tool != tool:
+                self._leave()           # pen turned around: eraser end (or back)
+            touching = action in (PEN_DOWN, PEN_MOVE)
+            ev = [(EV_ABS, ABS_X, round(min(max(ax, 0.0), 1.0) * PEN_RANGE)),
+                  (EV_ABS, ABS_Y, round(min(max(ay, 0.0), 1.0) * PEN_RANGE)),
+                  (EV_ABS, ABS_PRESSURE, round(min(max(pressure, 0.0), 1.0) * PRESSURE_MAX) if touching else 0),
+                  (EV_ABS, ABS_TILT_X, max(-64, min(63, tilt_x))),
+                  (EV_ABS, ABS_TILT_Y, max(-64, min(63, tilt_y)))]
+            if self.tool is None:
+                ev.append((EV_KEY, tool, 1))    # in range
+                self.tool = tool
+            ev += [(EV_KEY, BTN_TOUCH, int(touching)),
+                   (EV_KEY, BTN_STYLUS, int(bool(flags & PEN_FLAG_BUTTON1))),
+                   (EV_KEY, BTN_STYLUS2, int(bool(flags & PEN_FLAG_BUTTON2)))]
+            self._emit(ev)
+
+    def _leave(self):
+        if self.tool is None:
+            return
+        self._emit([(EV_ABS, ABS_PRESSURE, 0), (EV_KEY, BTN_TOUCH, 0), (EV_KEY, BTN_STYLUS, 0),
+                    (EV_KEY, BTN_STYLUS2, 0), (EV_KEY, self.tool, 0)])
+        self.tool = None
+
+    def close(self):
+        with self.lock:
+            self._leave()
+            try:
+                fcntl.ioctl(self.fd, UI_DEV_DESTROY)
+            except OSError:
+                pass
+            os.close(self.fd)
+
+
+def monitor_layout(mutter):
+    """Monitors as GNOME arranges them: [{connector, vendor, product, primary, x, y, w, h}]
+    in desktop (logical) pixels."""
+    serial, monitors, logical, props = mutter.call(
+        "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+        "org.gnome.Mutter.DisplayConfig", "GetCurrentState", None,
+        "(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})").unpack()
+    physical = props.get("layout-mode") == 2
+    modes = {}
+    for (connector, *_), mode_list, _ in monitors:
+        for _id, w, h, _rate, _pref, _scales, mprops in mode_list:
+            if mprops.get("is-current"):
+                modes[connector] = (w, h)
+    out = []
+    for x, y, scale, transform, primary, mons, _ in logical:
+        for connector, vendor, product, _serial in mons:
+            w, h = modes.get(connector, (0, 0))
+            if transform % 2:            # rotated a quarter turn
+                w, h = h, w
+            if not physical and scale > 0:
+                w, h = round(w / scale), round(h / scale)
+            out.append({"connector": connector, "vendor": vendor, "product": product,
+                        "primary": bool(primary), "x": x, "y": y, "w": w, "h": h})
+    return out
+
+
 # --------------------------------------------------------------------------- encoders
 def _set(el, **props):
     for k, v in props.items():
@@ -481,6 +601,9 @@ class ClientSession:
         self.size = (0, 0)          # current stream size (what touches map to, unless mirroring)
         self.mirror = False         # recording an existing monitor instead of adding one
         self.src_size = None        # mirroring: the mirrored monitor's size, before scaling
+        self.pen = None             # PenDevice, when the device has a pen and uinput is allowed
+        self.pen_axes = (1.0, 0, 0) # pressure, tilt x, tilt y (sent just before each pen event)
+        self.pen_area = None        # (monitor rect, desktop rect, when looked up)
         self.codec = None
         self.src_caps = None        # capsfilter that decides the virtual monitor size
         self.node = None            # PipeWire node of the virtual monitor
@@ -920,6 +1043,12 @@ class ClientSession:
                         mon = self.monitor
                         if mon is not None and w > 0:
                             mon.touch(action, slot, x, y)
+                    elif typ == MSG_PEN_AXES:
+                        sx = action - 256 if action > 127 else action
+                        sy = slot - 256 if slot > 127 else slot
+                        self.pen_axes = (x, sx, sy)
+                    elif typ == MSG_PEN:
+                        self._pen(action, slot, x, y)
                     elif typ == MSG_MODE:
                         threading.Thread(target=self.set_mode, args=(x >= 0.5,), daemon=True).start()
                     elif typ == MSG_KEYFRAME:
@@ -944,6 +1073,45 @@ class ClientSession:
         except (OSError, GLib.Error, EOFError):
             pass
         self.close()
+
+    def _pen_target(self):
+        """Where the device's screen is on the desktop -> (monitor rect, desktop rect).
+        Looked up again every 2 s: the person may rearrange monitors."""
+        now = time.monotonic()
+        if self.pen_area and now - self.pen_area[2] < 2:
+            return self.pen_area[0], self.pen_area[1]
+        mons = monitor_layout(self.m)
+        if self.mirror:
+            want = self.args.mirror_monitor
+            mine = [m for m in mons if (m["connector"] == want if want else m["primary"])]
+        else:
+            # Our virtual monitor: GNOME names them Meta-N / MetaVendor. Prefer one of our size.
+            virt = [m for m in mons if m["vendor"] == "MetaVendor" or m["connector"].startswith("Meta-")]
+            w, h = self.size
+            mine = [m for m in virt if (m["w"], m["h"]) == (w, h)] or virt
+        if not mine or not mons:
+            return None
+        m = mine[-1]
+        x0, y0 = min(a["x"] for a in mons), min(a["y"] for a in mons)
+        x1, y1 = max(a["x"] + a["w"] for a in mons), max(a["y"] + a["h"] for a in mons)
+        desk = (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+        self.pen_area = ((m["x"], m["y"], m["w"], m["h"]), desk, now)
+        return self.pen_area[0], desk
+
+    def _pen(self, action, flags, nx, ny):
+        if self.pen is None:
+            return
+        try:
+            area = self._pen_target()
+        except GLib.Error:
+            area = None
+        if area is None:
+            return
+        (mx, my, mw, mh), (dx, dy, dw, dh) = area
+        ax = (mx + min(max(nx, 0.0), 1.0) * mw - dx) / dw
+        ay = (my + min(max(ny, 0.0), 1.0) * mh - dy) / dh
+        pressure, tx, ty = self.pen_axes
+        self.pen.update(action, flags, ax, ay, pressure, tx, ty)
 
     def mode_name(self):
         return "mirror" if self.mirror else "extend"
@@ -1079,8 +1247,16 @@ class ClientSession:
 
             w, h = getattr(self.pipeline, "size", (w, h))   # mirroring: the scaled picture
             self.size, self.codec = (w, h), codec
+            if hello.get("pen") and not self.args.no_input:
+                try:
+                    self.pen = PenDevice()
+                    log("  pen: pressure and tilt enabled")
+                except OSError as e:
+                    log(f"! pen works as a finger: no access to {UINPUT} ({e.strerror}). "
+                        "Install the ExtendX udev rule to enable pressure.")
             header = json.dumps({"v": 1, "codec": codec, "width": w, "height": h,
-                                 "mode": self.mode_name(), "modes": self.modes()}) + "\n"
+                                 "mode": self.mode_name(), "modes": self.modes(),
+                                 "pen": self.pen is not None}) + "\n"
             # header must go out before any frame or cursor packet
             with self.send_lock:
                 self.sock.sendall(header.encode())
@@ -1119,6 +1295,9 @@ class ClientSession:
         with self.pipe_lock:
             p, self.pipeline = self.pipeline, None
         mon, self.monitor = self.monitor, None
+        pen, self.pen = self.pen, None
+        if pen is not None:
+            pen.close()
 
         def teardown():
             try:

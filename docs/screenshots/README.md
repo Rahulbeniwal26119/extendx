@@ -28,6 +28,12 @@ in a decorative frame.
 
 ![Resolution and frame-rate controls](android-menu.jpg)
 
+![Handwriting with pen pressure in Xournal++](android-pen-xournalpp.jpg)
+
+`android-pen-xournalpp.jpg` is a live capture from a Lenovo Tab (TB373FU) connected over USB,
+with handwriting drawn by stylus in Xournal++ on the extended display. Its FPS overlay shows
+real values from that session. It was scaled to 1600 × 1000.
+
 ## Image credits and licenses
 
 The wallpaper visible in `android-display.jpg`, `android-menu.jpg`, and `hero.png` is

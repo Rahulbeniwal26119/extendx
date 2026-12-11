@@ -36,7 +36,8 @@ import kotlin.concurrent.thread
  *   <- {"codec","width","height","mode","modes"} + "\n"   (or {"error"})
  *   <- frames: u32 length, u8 flags (1 = keyframe, 2 = config JSON {codec,width,height}), u64 pts_us, payload
  *   -> input:  u8 type (1 touch, 2 keyframe request, 3 frame ack, 4 resize w=x h=y, 5 fps, 6 bye, 7 ping,
- *              8 mode x=0 extend / x=1 mirror),
+ *              8 mode x=0 extend / x=1 mirror, 9 pen (action, flags, x, y),
+ *              10 pen axes (action = tilt x, slot = tilt y in degrees, x = pressure); 10 precedes 9),
  *              u8 action, u8 slot, f32 x, f32 y
  *      Every received frame is acked; the host keeps at most a few frames in flight,
  *      so a slow link drops frames instead of building up seconds of lag.
@@ -114,6 +115,12 @@ class StreamClient(
     /** The computer can switch between extending and mirroring (newer hosts only). */
     @Volatile var canMirror = false
         private set
+    /** The computer turns the pen into a pressure-sensitive tablet pen (else: a finger). */
+    @Volatile var penEnabled = false
+        private set
+    /** The computer knows about pens at all (it says whether pressure works). */
+    @Volatile var penKnown = false
+        private set
 
     /** Size of the display currently being streamed. */
     @Volatile var streamW = 0
@@ -142,6 +149,12 @@ class StreamClient(
     }
 
     fun sendTouch(action: Int, slot: Int, x: Float, y: Float) = send(1, action, slot, x, y)
+
+    /** Pen sample: axes first, then position and state (the computer pairs them up). */
+    fun sendPen(action: Int, flags: Int, x: Float, y: Float, pressure: Float, tiltX: Int, tiltY: Int) {
+        send(10, tiltX and 0xff, tiltY and 0xff, pressure, 0f)
+        send(9, action, flags, x, y)
+    }
 
     private fun requestKeyframe() = send(2, 0, 0, 0f, 0f)
 
@@ -207,6 +220,7 @@ class StreamClient(
                 .put("auth", true)
                 .put("heartbeat", true) // ping every second, so the computer notices if we vanish
                 .put("mode", if (mirror) "mirror" else "extend")
+                .put("pen", true)   // we send pen pressure and tilt when the computer allows it
             if (usb != null) hello.put("link", "usb")
             writeLine(hello)
             if (usb != null) {
@@ -227,6 +241,8 @@ class StreamClient(
             listener.onStatus(if (usb != null) "Adding display…" else "Adding display on $host…")
             if (header.has("error")) throw IOException(header.getString("error"))
             mirroring = header.optString("mode") == "mirror"
+            penKnown = header.has("pen")
+            penEnabled = header.optBoolean("pen", false)
             canMirror = header.optJSONArray("modes")?.let { m ->
                 (0 until m.length()).any { m.optString(it) == "mirror" }
             } ?: false
