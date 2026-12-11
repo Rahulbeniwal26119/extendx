@@ -4,6 +4,10 @@
 
 ### New
 
+- **Sound on your device.** Hear the computer's sound on your phone or tablet: choose
+  **⚙ → Sound → This device**. While it's on, an "ExtendX" speaker is the computer's output;
+  your usual speaker comes back when you switch back or disconnect. Works when extending and
+  mirroring. Update both apps.
 - **Put Windows Back.** Windows that were on your device move back to it when it
   reconnects, at the same place and size (maximized windows stay maximized). Turn it on in
   the computer's ExtendX window; it adds a small GNOME extension, so log out and back in

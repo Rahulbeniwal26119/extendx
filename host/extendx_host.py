@@ -26,6 +26,7 @@ import json
 import os
 import secrets
 import queue
+import re
 import socket
 import struct
 import subprocess
@@ -62,6 +63,7 @@ FLAG_KEYFRAME = 1
 FLAG_CONFIG = 2   # payload is JSON {"codec","width","height"}: stream size changed
 FLAG_CURSOR = 4   # payload: i32 x, i32 y, u8 visible (hotspot position in stream pixels)
 FLAG_SPRITE = 8   # payload: i32 hot_x, i32 hot_y, u32 w, u32 h, RGBA pixels
+FLAG_AUDIO = 16   # payload: the computer's sound, raw PCM s16le 48 kHz stereo (apps that asked)
 # Cursor packets bypass flow control and are not acked: they're tiny and must never wait
 # behind video.
 
@@ -94,6 +96,7 @@ MSG_PEN, MSG_PEN_AXES = 9, 10
 PEN_HOVER, PEN_DOWN, PEN_MOVE, PEN_UP, PEN_LEAVE = 0, 1, 2, 3, 4
 PEN_FLAG_ERASER, PEN_FLAG_BUTTON1, PEN_FLAG_BUTTON2 = 1, 2, 4
 MSG_KEY = 11   # action: 1 press / 0 release, x: X keysym (the device's shortcut bar)
+MSG_AUDIO = 12   # x: 1 = play the computer's sound on the device, 0 = on the computer
 # Frames sent but not yet acknowledged by the phone. Bounding this keeps latency low:
 # a slow link drops frames instead of piling them up in socket buffers (bufferbloat).
 MAX_INFLIGHT = 3
@@ -560,6 +563,99 @@ def put_windows_back(mutter, before, timeout=5.0):
         time.sleep(0.2)
 
 
+# --------------------------------------------------------------------------- sound
+def _pw_nodes():
+    """{node.name: id} of PipeWire's nodes."""
+    try:
+        out = subprocess.run(["pw-dump"], capture_output=True, timeout=5).stdout
+        return {o["info"]["props"].get("node.name"): o["id"] for o in json.loads(out or b"[]")
+                if o.get("type") == "PipeWire:Interface:Node" and o.get("info")}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def _default_sink():
+    """node.name of the default speaker, or None."""
+    try:
+        out = subprocess.run(["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r'node\.name = "([^"]+)"', out)
+    return m.group(1) if m else None
+
+
+def _set_default_sink(name):
+    node_id = _pw_nodes().get(name)
+    if node_id is not None:
+        subprocess.run(["wpctl", "set-default", str(node_id)], capture_output=True, timeout=5)
+    return node_id is not None
+
+
+class AudioForward:
+    """The computer's sound, played on the device. While on, an "ExtendX" speaker (a PipeWire
+    sink that pipewiresrc creates) is the default output, so apps play into it, and what it
+    receives goes to the device as raw PCM. The previous default comes back when it stops."""
+    CAPS = "audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2"
+
+    def __init__(self, send, device_name):
+        self.send = send
+        self.pending = b""          # PipeWire hands over ~5 ms at a time; send 10 ms chunks
+        self.node = f"extendx-sound-{secrets.token_hex(3)}"   # fresh: no sticky default later
+        self.previous = None
+        props = Gst.Structure.new_empty("props")
+        props.set_value("media.class", "Audio/Sink")
+        props.set_value("node.name", self.node)
+        props.set_value("node.description", f"ExtendX: {device_name}")
+        props.set_value("node.latency", "480/48000")          # 10 ms
+        self.pipeline = Gst.Pipeline.new("extendx-sound")
+        src = Gst.ElementFactory.make("pipewiresrc", None)
+        src.set_property("stream-properties", props)
+        conv = Gst.ElementFactory.make("audioconvert", None)
+        res = Gst.ElementFactory.make("audioresample", None)
+        caps = Gst.ElementFactory.make("capsfilter", None)
+        caps.set_property("caps", Gst.Caps.from_string(self.CAPS))
+        sink = Gst.ElementFactory.make("appsink", None)
+        _set(sink, emit_signals=True, sync=False, max_buffers=50, drop=True)
+        sink.connect("new-sample", self._on_sample)
+        for el in (src, conv, res, caps, sink):
+            self.pipeline.add(el)
+        src.link(conv) and conv.link(res) and res.link(caps) and caps.link(sink)
+
+    def _on_sample(self, sink):
+        sample = sink.emit("pull-sample")
+        buf = sample.get_buffer() if sample else None
+        if buf is not None:
+            ok, info = buf.map(Gst.MapFlags.READ)
+            if ok:
+                self.pending += bytes(info.data)
+                buf.unmap(info)
+                if len(self.pending) >= 1920:          # 10 ms of 48 kHz stereo s16
+                    data, self.pending = self.pending, b""
+                    self.send(data)
+        return Gst.FlowReturn.OK
+
+    def start(self):
+        # As a speaker, pipewiresrc only finishes starting once something plays into it, so
+        # don't wait for that here.
+        threading.Thread(target=self.pipeline.set_state, args=(Gst.State.PLAYING,), daemon=True).start()
+        for _ in range(30):                     # the speaker appears in a moment
+            if self.node in _pw_nodes():
+                self.previous = _default_sink()
+                if _set_default_sink(self.node):
+                    return True
+            time.sleep(0.1)
+        log("! couldn't make the ExtendX speaker the default output")
+        return False
+
+    def stop(self):
+        try:
+            if self.previous and _default_sink() == self.node:
+                _set_default_sink(self.previous)
+        finally:
+            self.pipeline.set_state(Gst.State.NULL)
+
+
 # --------------------------------------------------------------------------- encoders
 def _set(el, **props):
     for k, v in props.items():
@@ -754,6 +850,9 @@ class ClientSession:
         self.size = (0, 0)          # current stream size (what touches map to, unless mirroring)
         self.mirror = False         # recording an existing monitor instead of adding one
         self.rotate = False         # the app can be held upright: portrait sizes are meant
+        self.audio_ok = False       # the app can play the computer's sound
+        self.audio = None           # AudioForward while the sound plays on the device
+        self.audio_lock = threading.Lock()
         self.src_size = None        # mirroring: the mirrored monitor's size, before scaling
         self.pen = None             # PenDevice, when the device has a pen and uinput is allowed
         self.pen_axes = (1.0, 0, 0) # pressure, tilt x, tilt y (sent just before each pen event)
@@ -1242,6 +1341,8 @@ class ClientSession:
                         self._key(int(x), action == 1)
                     elif typ == MSG_MODE:
                         threading.Thread(target=self.set_mode, args=(x >= 0.5,), daemon=True).start()
+                    elif typ == MSG_AUDIO:
+                        threading.Thread(target=self.set_audio, args=(x >= 0.5,), daemon=True).start()
                     elif typ == MSG_KEYFRAME:
                         self._request_keyframe()
                     elif typ == MSG_FPS:
@@ -1342,6 +1443,25 @@ class ClientSession:
             with _monitor_gate:
                 _monitor_state["removed_at"] = time.monotonic()
 
+    def set_audio(self, on):
+        """Play the computer's sound on the device (on) or on the computer again (off)."""
+        with self.audio_lock:
+            if on and self.audio is None and self.audio_ok and self.alive:
+                try:
+                    a = AudioForward(lambda d: self._send_unacked(d, FLAG_AUDIO), getattr(self, "name", None) or "device")
+                except (GLib.Error, TypeError, AttributeError) as e:
+                    log("! sound on the device unavailable:", e)
+                    return
+                a.start()
+                self.audio = a
+                log("  sound: playing on the device")
+                event("audio", on=True)
+            elif not on and self.audio is not None:
+                a, self.audio = self.audio, None
+                a.stop()
+                log("  sound: back on this computer")
+                event("audio", on=False)
+
     def set_mode(self, mirror):
         """Switch between adding a monitor and mirroring one, keeping the connection."""
         with self.pipe_lock:
@@ -1417,6 +1537,7 @@ class ClientSession:
             self.sock.settimeout(10)
             hello, rest = self._read_hello()
             self.rotate = bool(hello.get("rotate", False))
+            self.audio_ok = hello.get("audio") in ("on", "off")
             rest = self._authenticate(hello, rest)
             self.sock.settimeout(None)
             if self.on_ready is not None:
@@ -1476,7 +1597,7 @@ class ClientSession:
                         "Install the ExtendX udev rule to enable pressure.")
             header = json.dumps({"v": 1, "codec": codec, "width": w, "height": h,
                                  "mode": self.mode_name(), "modes": self.modes(),
-                                 "pen": self.pen is not None, "rotate": True,
+                                 "pen": self.pen is not None, "rotate": True, "audio": True,
                                  "keys": bool(self.monitor and self.monitor.has_input)}) + "\n"
             # header must go out before any frame or cursor packet
             with self.send_lock:
@@ -1487,6 +1608,8 @@ class ClientSession:
             if self.last_cursor:
                 self._send_cursor(*self.last_cursor)
             threading.Thread(target=self._sender, daemon=True).start()
+            if hello.get("audio") == "on":
+                threading.Thread(target=self.set_audio, args=(True,), daemon=True).start()
             self.last_rx = time.monotonic()   # pairing may have taken a while
             threading.Thread(target=self._watchdog, daemon=True).start()
             if self.args.stats or EVENTS:
@@ -1523,6 +1646,7 @@ class ClientSession:
 
         def teardown():
             try:
+                self.set_audio(False)     # the computer's own speakers again
                 if p is not None:
                     p.set_state(Gst.State.NULL)
                 if mon is not None:

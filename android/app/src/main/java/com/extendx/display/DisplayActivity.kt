@@ -130,6 +130,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             pairing = Pairing.store(this),
             usb = usb,
             mirror = prefs.getBoolean(PREF_MIRROR, false),
+            sound = prefs.getBoolean(PREF_SOUND, false),
         ).also { it.start() }
         applyFrameRate(holder, chosenFps())
     }
@@ -274,6 +275,36 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         return if (!mirror && isUpright()) h to w else w to h
     }
 
+    // --- sound: on the computer, or here
+    private fun showSoundMenu() {
+        val c = client ?: return
+        val labels = arrayOf(
+            (if (!c.soundHere) "✓  " else "     ") + "Computer   (its own speakers)",
+            (if (c.soundHere) "✓  " else "     ") + "This device   (the computer goes quiet)",
+        )
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Play the computer's sound on")
+            .setItems(labels) { _, which ->
+                val here = which == 1
+                prefs.edit().putBoolean(PREF_SOUND, here).apply()
+                if (here && !c.canAudio) {
+                    // An older ExtendX on the computer: it would ignore the request.
+                    AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Sound needs an update on the computer")
+                        .setMessage("The ExtendX running on the computer can't send its sound yet. Update " +
+                            "it, or quit and reopen it if you just updated, then connect again. Sound " +
+                            "will play here from then on.")
+                        .setPositiveButton("OK", null)
+                        .show()
+                } else if (here != c.soundHere) {
+                    c.requestSound(here)
+                    Toast.makeText(this, if (here) "Sound plays here now" else "Sound plays on the computer now",
+                        Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
     // --- orientation
     /** Default: follow how the device is held (and the system's rotation lock). */
     private fun orientation(): String = prefs.getString(PREF_ORIENT, "auto") ?: "auto"
@@ -355,6 +386,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         actions += "Mode:  ${if (c.mirroring) "Mirror screen" else "Extend display"}  ›" to { showModeMenu() }
         actions += "Resolution:  ${c.streamW} × ${c.streamH}  ›" to { showResolutionMenu() }
         actions += "Orientation:  ${orientationLabel(orientation())}  ›" to { showOrientationMenu() }
+        actions += "Sound:  ${if (c.soundHere) "This device" else "Computer"}  ›" to { showSoundMenu() }
         actions += "Frame rate:  ${chosenFps()} fps  ›" to { showFrameRateMenu() }
         if (c.keysEnabled) {
             actions += "Shortcut bar:  ${barSideLabel(barSide())}  ›" to { showShortcutBarMenu() }
@@ -972,6 +1004,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         const val EXTRA_ACCESSORY = "accessory"
         private const val PREF_WIDTH = "res_width"
         private const val PREF_ORIENT = "orientation"
+        private const val PREF_SOUND = "sound_here"
         private const val PREF_BTN_X = "btn_x"
         private const val PREF_BTN_Y = "btn_y"
         private const val PREF_SHOW_FPS = "show_fps"

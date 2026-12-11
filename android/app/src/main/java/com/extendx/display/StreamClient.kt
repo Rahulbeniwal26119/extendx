@@ -57,6 +57,8 @@ class StreamClient(
     private val usb: UsbLink? = null,
     /** Mirror the computer's screen instead of adding a display. */
     private val mirror: Boolean = false,
+    /** Play the computer's sound here (it can be switched while connected). */
+    private val sound: Boolean = false,
 ) {
     /** Keys from pairing, one per computer. */
     interface PairingStore {
@@ -116,6 +118,12 @@ class StreamClient(
     @Volatile var canMirror = false
     /** The computer makes a portrait monitor when we ask for an upright size. */
     @Volatile var canRotate = false
+    /** The computer can send its sound here. */
+    @Volatile var canAudio = false
+    /** Its sound is meant to play here (as last asked). */
+    @Volatile var soundHere = sound
+        private set
+    private var player: AudioPlayer? = null
         private set
     /** The computer turns the pen into a pressure-sensitive tablet pen (else: a finger). */
     @Volatile var penEnabled = false
@@ -180,6 +188,12 @@ class StreamClient(
     fun requestFps(fps: Int) = send(5, 0, 0, fps.toFloat(), 0f)
 
     /** Switch between mirroring the computer's screen and extending it (same connection). */
+    /** Play the computer's sound here (true) or on the computer again (false). */
+    fun requestSound(on: Boolean) {
+        soundHere = on
+        send(12, 0, 0, if (on) 1f else 0f, 0f)
+    }
+
     fun requestMode(mirror: Boolean) {
         mirroring = mirror
         changeRequestedAt = android.os.SystemClock.elapsedRealtime()
@@ -232,6 +246,7 @@ class StreamClient(
                 .put("mode", if (mirror) "mirror" else "extend")
                 .put("pen", true)   // we send pen pressure and tilt when the computer allows it
                 .put("rotate", true) // an upright size means a portrait monitor
+                .put("audio", if (sound) "on" else "off")   // we can play the computer's sound
                 .put("enc", Secure.VERSION)
                 .put("commit", eph.commit)   // our key's hash: we can't swap keys mid-handshake
             if (usb != null) hello.put("link", "usb")
@@ -257,6 +272,7 @@ class StreamClient(
             mirroring = header.optString("mode") == "mirror"
             penKnown = header.has("pen")
             canRotate = header.optBoolean("rotate", false)
+            canAudio = header.optBoolean("audio", false)
             keysEnabled = header.optBoolean("keys", false)
             penEnabled = header.optBoolean("pen", false)
             canMirror = header.optJSONArray("modes")?.let { m ->
@@ -283,6 +299,11 @@ class StreamClient(
                 input.readFully(frame, 0, len)
                 receivedBytes.addAndGet(len + 13L)
 
+                // The computer's sound: never acked, never waits behind video.
+                if ((flags and FLAG_AUDIO) != 0) {
+                    if (soundHere) (player ?: AudioPlayer().also { player = it }).write(frame, 0, len)
+                    continue
+                }
                 // Cursor packets: tiny, never acked, never wait behind video.
                 if ((flags and FLAG_CURSOR) != 0) {
                     val b = ByteBuffer.wrap(frame, 0, len)
@@ -357,6 +378,8 @@ class StreamClient(
             usb?.close()
             sender.shutdownNow()
             stopDecoder()
+            player?.close()
+            player = null
             listener.onClosed(error)
         }
     }
@@ -639,5 +662,6 @@ class StreamClient(
         private const val FLAG_CONFIG = 2
         private const val FLAG_CURSOR = 4
         private const val FLAG_SPRITE = 8
+        private const val FLAG_AUDIO = 16
     }
 }

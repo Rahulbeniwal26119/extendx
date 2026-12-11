@@ -232,6 +232,8 @@ class MainActivity : Activity() {
                     "Tap Ctrl, Shift or Alt once and it applies to your next tap or pen stroke. " +
                     "Press and hold a key to keep it on; tap it to release. Super opens Activities. " +
                     "Move or hide the bar with ⚙ › Shortcut bar.",
+                "Hear the computer's sound here: ⚙ › Sound › This device. The computer's speakers " +
+                    "go quiet until you switch back or disconnect.",
                 "Want your windows back where they were after you reconnect? In ExtendX on the " +
                     "computer, turn on \"Put Windows Back\".",
                 "Small text? On the computer, open Settings › Displays and set this screen's scale to 200%.",
