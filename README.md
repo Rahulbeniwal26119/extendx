@@ -36,6 +36,7 @@ picture on both screens? Switch to **mirror** mode at any time.
 | USB cable or Wi-Fi | Use Android accessory mode over a data cable, or discover your computer on the local network. |
 | Pair once | Approve the device and enter a six-digit PIN; paired devices can reconnect automatically. |
 | Responsive cursor and touch | Cursor updates travel separately from video; touches act as touchscreen input. |
+| Pen with pressure | A stylus draws with pressure and tilt, hovers, and uses its buttons and eraser; resting your palm is ignored. Tested with Xournal++. The `.deb` sets this up; from source, click **Enable…** next to **Pen Pressure** once. |
 | Adjustable picture | Change resolution and frame rate from the Android app, within your device's supported settings. |
 | Local and open source | No account, cloud service, or internet connection required. GPL-3.0-or-later. |
 
@@ -108,10 +109,15 @@ Closing the desktop window keeps sharing active. Reopen ExtendX to stop it, or e
     <td align="center"><img src="docs/screenshots/android-pin.png" width="250" alt="Six-digit pairing keypad on Android"></td>
     <td><img src="docs/screenshots/android-menu.jpg" width="560" alt="Android resolution and frame-rate controls"></td>
   </tr>
+  <tr><th colspan="2">Write and draw with a pen (Xournal++ on the extended display)</th></tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/android-pen-xournalpp.jpg" width="100%" alt="Handwriting with varying line width in Xournal++, drawn with a stylus on an Android tablet used as an extended display"></td>
+  </tr>
 </table>
 
 Desktop screenshots use demo data; performance counters are illustrative, not benchmarks.
-Android screens were captured from the app. See the [full gallery and image credits](docs/screenshots/README.md).
+Android screens were captured from the app; the pen screenshot is a live capture from a
+Lenovo Tab (TB373FU) over USB. See the [full gallery and image credits](docs/screenshots/README.md).
 
 ## Frequently asked questions
 
@@ -129,6 +135,12 @@ Neither connection requires an account or cloud service.
 
 **Is the video encrypted?** The current video transport is not encrypted. PIN pairing
 restricts access to approved devices. Use a USB cable for private work and Wi-Fi on networks you trust.
+
+**Does the pen work in drawing apps?** Yes: ExtendX presents the stylus to Linux as a drawing
+tablet, so apps that support pressure use it. We tested handwriting and drawing in
+[Xournal++](https://xournalpp.github.io/) (`sudo apt install xournalpp`), with line width following
+pen pressure. Other pressure-aware apps such as Krita, GIMP, Inkscape and Rnote should work the
+same way, but haven't been tested yet.
 
 **What frame rate will I get?** It depends on the device, its Android refresh-rate setting,
 encoder, and connection. Choose supported settings in the app; screenshots are not performance claims.

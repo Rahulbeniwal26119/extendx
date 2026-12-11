@@ -17,13 +17,14 @@ Use the system Python so it can import `gi`. To run without the desktop app, use
 `/usr/bin/python3 host/extendx_host.py`. For a local installation, see
 [`packaging/install-user.sh`](../packaging/install-user.sh).
 
-For USB accessory mode from source, install the permission rule once (the `.deb` does this
-automatically), then reconnect the device:
+For USB accessory mode and pen pressure from source, install the permission rule once (the
+`.deb` does this automatically), then reconnect the device:
 
 ```bash
 sudo install -Dm644 packaging/linux/70-extendx.rules /usr/lib/udev/rules.d/70-extendx.rules
 sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=usb --action=change
+sudo udevadm trigger --subsystem-match=misc --sysname-match=uinput --action=change
 ```
 
 For Android, open `android/` in Android Studio, or use a compatible JDK and Android SDK:

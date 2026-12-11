@@ -4,6 +4,13 @@
 - **Wi-Fi discovery does not find the computer:** try its address manually. If you use UFW, allow `7860/tcp` for the stream and `7861/udp` for discovery on your trusted network. Guest Wi-Fi may isolate devices.
 - **Choose your refresh rate:** enable the desired refresh rate in Android's system display settings, then choose it in ExtendX. Actual frame rate depends on the computer, encoder, device, and connection.
 - **Choose an encoder:** x264 on the CPU is the default. `--encoder nvh264enc` selects NVIDIA NVENC when available; an active NVENC session can keep the GPU awake.
+- **Pen pressure does not work (the pen acts like a finger):** ExtendX needs access to
+  `/dev/uinput` to create its virtual pen. The `.deb` installs a udev rule for this. From source,
+  click **Enable…** next to **Pen Pressure** in the ExtendX window (it asks for your password
+  once), or install the rule as in [Build from source](BUILDING.md); then reconnect the device. The host log says
+  `pen: pressure and tilt enabled` when it works. While the pen is near the screen, finger touches
+  are ignored so your palm can rest on it. If you mapped "ExtendX Pen" to one monitor in GNOME's
+  Wacom Tablet settings, set it back to all displays.
 - **Switch back to file transfer:** accessory mode takes over the USB connection. Quit ExtendX or choose **Don't Use**, then unplug and reconnect the device.
 - **USB tethering changes your internet route:** to keep an existing tethering connection from becoming the default route, run `nmcli connection modify "<tethering connection>" ipv4.never-default yes`.
 

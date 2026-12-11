@@ -61,6 +61,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         surfaceView = SurfaceView(this)
         surfaceView.holder.addCallback(this)
         surfaceView.setOnTouchListener { v, e -> onSurfaceTouch(v, e); true }
+        surfaceView.setOnHoverListener { v, e -> onSurfaceHover(v, e) }
         root.addView(surfaceView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         status = TextView(this).apply {
@@ -544,17 +545,118 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         surfaceView.layoutParams = FrameLayout.LayoutParams((w * scale).toInt(), (h * scale).toInt(), Gravity.CENTER)
     }
 
+    // --- touch and pen
+    /** Fingers currently down (pointer ids), so a pen arriving can lift them. */
+    private val fingersDown = HashSet<Int>()
+    /** Palm rejection: fingers are ignored while the pen is near, and briefly after. */
+    private var penNearUntil = 0L
+    private var penToastShown = false
+    private val penLeave = Runnable { client?.let { sendPenState(it, PEN_LEAVE) } }
+    private var lastPen: FloatArray? = null   // x, y of the last pen sample (for leave)
+
+    private fun isPen(e: MotionEvent, i: Int) = e.getToolType(i).let {
+        it == MotionEvent.TOOL_TYPE_STYLUS || it == MotionEvent.TOOL_TYPE_ERASER
+    }
+
     private fun onSurfaceTouch(v: View, e: MotionEvent) {
         val c = client ?: return
         val vw = v.width.toFloat().coerceAtLeast(1f)
         val vh = v.height.toFloat().coerceAtLeast(1f)
-        fun send(action: Int, i: Int) = c.sendTouch(action, e.getPointerId(i), e.getX(i) / vw, e.getY(i) / vh)
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> send(TOUCH_DOWN, e.actionIndex)
-            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) send(TOUCH_MOVE, i)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(TOUCH_UP, e.actionIndex)
-            MotionEvent.ACTION_CANCEL -> for (i in 0 until e.pointerCount) send(TOUCH_UP, i)
+        val pen = c.penEnabled
+        if (!pen && !penToastShown && c.penKnown && (0 until e.pointerCount).any { isPen(e, it) }) {
+            penToastShown = true
+            Toast.makeText(this, "The pen works like a finger for now. For pressure, open ExtendX " +
+                "on the computer and click Enable next to Pen Pressure.", Toast.LENGTH_LONG).show()
         }
+        val now = SystemClock.uptimeMillis()
+        fun finger(action: Int, i: Int) {
+            val id = e.getPointerId(i)
+            if (action == TOUCH_DOWN) {
+                if (pen && now < penNearUntil) return    // palm on the screen while drawing
+                fingersDown += id
+            } else if (id !in fingersDown) return
+            if (action == TOUCH_UP) fingersDown -= id
+            c.sendTouch(action, id, e.getX(i) / vw, e.getY(i) / vh)
+        }
+        fun penAt(i: Int, action: Int) {
+            if (fingersDown.isNotEmpty()) {             // the pen wins: lift any fingers
+                for (id in fingersDown) c.sendTouch(TOUCH_UP, id, 0f, 0f)
+                fingersDown.clear()
+            }
+            if (action == PEN_MOVE) {                   // smooth strokes: replay batched samples
+                for (h in 0 until e.historySize) {
+                    sendPenSample(c, e, i, PEN_MOVE, e.getHistoricalX(i, h) / vw, e.getHistoricalY(i, h) / vh,
+                        e.getHistoricalPressure(i, h),
+                        e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h),
+                        e.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, i, h))
+                }
+            }
+            sendPenSample(c, e, i, action, e.getX(i) / vw, e.getY(i) / vh, e.getPressure(i),
+                e.getAxisValue(MotionEvent.AXIS_TILT, i), e.getAxisValue(MotionEvent.AXIS_ORIENTATION, i))
+        }
+        val idx = e.actionIndex
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                if (pen && isPen(e, idx)) penAt(idx, PEN_DOWN) else finger(TOUCH_DOWN, idx)
+            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
+                if (pen && isPen(e, i)) penAt(i, PEN_MOVE) else finger(TOUCH_MOVE, i)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (pen && isPen(e, idx)) {
+                penAt(idx, PEN_UP)
+                // Still hovering? Hover events follow. If none do, the pen has left.
+                surfaceView.removeCallbacks(penLeave)
+                surfaceView.postDelayed(penLeave, 300)
+            } else finger(TOUCH_UP, idx)
+            MotionEvent.ACTION_CANCEL -> for (i in 0 until e.pointerCount) {
+                if (pen && isPen(e, i)) sendPenState(c, PEN_LEAVE) else finger(TOUCH_UP, i)
+            }
+        }
+    }
+
+    /** Pen hovering above the screen: moves the pointer without clicking. */
+    private fun onSurfaceHover(v: View, e: MotionEvent): Boolean {
+        val c = client ?: return false
+        if (!c.penEnabled || !isPen(e, 0)) return false
+        val vw = v.width.toFloat().coerceAtLeast(1f)
+        val vh = v.height.toFloat().coerceAtLeast(1f)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                surfaceView.removeCallbacks(penLeave)
+                sendPenSample(c, e, 0, PEN_HOVER, e.getX(0) / vw, e.getY(0) / vh, 0f,
+                    e.getAxisValue(MotionEvent.AXIS_TILT, 0), e.getAxisValue(MotionEvent.AXIS_ORIENTATION, 0))
+            }
+            // Android ends hovering just before the pen touches down: wait a moment so
+            // touching doesn't look like leaving and coming back.
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                surfaceView.removeCallbacks(penLeave)
+                surfaceView.postDelayed(penLeave, 150)
+            }
+        }
+        return true
+    }
+
+    private fun sendPenSample(c: StreamClient, e: MotionEvent, i: Int, action: Int, x: Float, y: Float,
+                              pressure: Float, tilt: Float, orientation: Float) {
+        surfaceView.removeCallbacks(penLeave)
+        penNearUntil = SystemClock.uptimeMillis() + PALM_GRACE_MS
+        var flags = 0
+        if (e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER) flags = flags or PEN_FLAG_ERASER
+        if (e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) flags = flags or PEN_FLAG_BUTTON1
+        if (e.buttonState and MotionEvent.BUTTON_STYLUS_SECONDARY != 0) flags = flags or PEN_FLAG_BUTTON2
+        // Android: tilt away from upright plus the direction it leans. Linux: tilt along x and y.
+        val t = kotlin.math.tan(tilt.coerceIn(0f, 1.4f))
+        val tx = Math.toDegrees(kotlin.math.atan(t * kotlin.math.sin(orientation)).toDouble()).roundToInt()
+        val ty = Math.toDegrees(kotlin.math.atan(-t * kotlin.math.cos(orientation)).toDouble()).roundToInt()
+        lastPen = floatArrayOf(x, y)
+        c.sendPen(action, flags, x.coerceIn(0f, 1f), y.coerceIn(0f, 1f), pressure.coerceIn(0f, 1f),
+            tx.coerceIn(-64, 63), ty.coerceIn(-64, 63))
+    }
+
+    private fun sendPenState(c: StreamClient, action: Int) {
+        val p = lastPen ?: return
+        if (action == PEN_LEAVE) lastPen = null
+        penNearUntil = SystemClock.uptimeMillis() + PALM_GRACE_MS
+        c.sendPen(action, 0, p[0].coerceIn(0f, 1f), p[1].coerceIn(0f, 1f), 0f, 0, 0)
     }
 
     private fun screenSize(): Pair<Int, Int> {
@@ -600,5 +702,14 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         private const val TOUCH_DOWN = 0
         private const val TOUCH_MOVE = 1
         private const val TOUCH_UP = 2
+        private const val PEN_HOVER = 0
+        private const val PEN_DOWN = 1
+        private const val PEN_MOVE = 2
+        private const val PEN_UP = 3
+        private const val PEN_LEAVE = 4
+        private const val PEN_FLAG_ERASER = 1
+        private const val PEN_FLAG_BUTTON1 = 2
+        private const val PEN_FLAG_BUTTON2 = 4
+        private const val PALM_GRACE_MS = 500L
     }
 }
