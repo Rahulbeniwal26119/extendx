@@ -528,6 +528,38 @@ def monitor_layout(mutter):
     return out
 
 
+def virtual_monitor_serials(mutter):
+    """{serial: connector} of GNOME's virtual monitors. Connector names get reused; serials
+    don't, so a serial that wasn't there before is the monitor we just added."""
+    try:
+        _s, monitors, _l, _p = mutter.call(
+            "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+            "org.gnome.Mutter.DisplayConfig", "GetCurrentState", None,
+            "(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})").unpack()
+    except GLib.Error:
+        return {}
+    return {serial: connector for (connector, vendor, _product, serial), *_ in monitors
+            if vendor == "MetaVendor"}
+
+
+WINDOWS_BUS, WINDOWS_PATH, WINDOWS_IFACE = "org.gnome.Shell", "/io/github/extendx/Windows", "io.github.extendx.Windows"
+
+
+def put_windows_back(mutter, before, timeout=5.0):
+    """Tell the "Put Windows Back" GNOME extension which monitor is the device's, so it can
+    return the windows that were on it last time. Quietly does nothing without it."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        new = [c for serial, c in virtual_monitor_serials(mutter).items() if serial not in before]
+        if new:
+            try:
+                mutter.call(WINDOWS_BUS, WINDOWS_PATH, WINDOWS_IFACE, "Track", GLib.Variant("(s)", (new[0],)))
+            except GLib.Error:
+                pass                       # extension not installed or not on
+            return
+        time.sleep(0.2)
+
+
 # --------------------------------------------------------------------------- encoders
 def _set(el, **props):
     for k, v in props.items():
@@ -1345,6 +1377,7 @@ class ClientSession:
             self._stop_monitor()
         wait_for_monitor_teardowns()
         self.src_size = None
+        before = set(virtual_monitor_serials(self.m)) if not self.mirror else None
         self.monitor = VirtualMonitor(self.m, want_input=not self.args.no_input, cursor_mode=cursor_mode,
                                       connector=self.args.mirror_monitor if self.mirror else None)
         node = self.monitor.start()
@@ -1352,6 +1385,7 @@ class ClientSession:
             log(f"  mirroring {self.args.mirror_monitor or 'the primary monitor'} (pipewire node {node})")
         else:
             log(f"  virtual monitor ready (pipewire node {node}) — see Settings › Displays")
+            threading.Thread(target=put_windows_back, args=(self.m, before), daemon=True).start()
         for capture, enc in [(c, e) for c in captures for e in encoders]:
             built = self._build_pipeline(node, enc, w, h, capture)
             if built is None:

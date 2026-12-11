@@ -22,6 +22,10 @@ install -Dm644 "$ROOT/packaging/linux/extendx.service"  "$STAGE/usr/lib/systemd/
 install -Dm644 "$ROOT/packaging/linux/com.extendx.ExtendX.desktop" "$STAGE/usr/share/applications/com.extendx.ExtendX.desktop"
 install -Dm644 "$ROOT/packaging/linux/extendx.svg"      "$STAGE/usr/share/icons/hicolor/scalable/apps/extendx.svg"
 install -Dm644 "$ROOT/packaging/linux/70-extendx.rules" "$STAGE/usr/lib/udev/rules.d/70-extendx.rules"
+EXT=extendx-windows@rahulbeniwal26119.github.io     # "Put Windows Back" GNOME Shell extension
+for f in metadata.json extension.js; do
+    install -Dm644 "$ROOT/packaging/gnome-shell/$EXT/$f" "$STAGE/usr/share/gnome-shell/extensions/$EXT/$f"
+done
 install -Dm644 "$ROOT/README.md"                        "$STAGE/usr/share/doc/extendx/README.md"
 cat > "$STAGE/usr/share/doc/extendx/copyright" <<'COPYRIGHT'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/

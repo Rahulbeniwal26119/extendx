@@ -29,6 +29,35 @@ SOURCE_RULES = os.path.join(HERE, "..", "packaging", "linux", "70-extendx.rules"
 def pen_allowed():
     """May ExtendX create its virtual pen (pressure and tilt)? Needs the udev rule."""
     return os.access(UINPUT, os.W_OK)
+
+
+# "Put Windows Back": a small GNOME Shell extension (on Wayland only the shell may move other
+# apps' windows). The .deb installs it for everyone; a source checkout copies it for this user.
+WINDOWS_EXT = "extendx-windows@rahulbeniwal26119.github.io"
+WINDOWS_EXT_SOURCE = os.path.join(HERE, "..", "packaging", "gnome-shell", WINDOWS_EXT)
+WINDOWS_EXT_SYSTEM = os.path.join("/usr/share/gnome-shell/extensions", WINDOWS_EXT)
+WINDOWS_EXT_USER = os.path.join(GLib.get_user_data_dir(), "gnome-shell", "extensions", WINDOWS_EXT)
+
+
+def windows_ext_state():
+    """'on', 'pending' (turned on; GNOME picks it up at the next login), 'broken' or 'off'."""
+    try:
+        info = Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+            "org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Extensions", "GetExtensionInfo",
+            GLib.Variant("(s)", (WINDOWS_EXT,)), GLib.VariantType("(a{sv})"),
+            Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+    except GLib.Error:
+        info = {}
+    state = int(info.get("state", 0))
+    if state == 1:                      # ENABLED / ACTIVE
+        return "on"
+    if state in (3, 4):                 # ERROR, OUT_OF_DATE
+        return "broken"
+    try:
+        enabled = WINDOWS_EXT in Gio.Settings(schema_id="org.gnome.shell").get_strv("enabled-extensions")
+    except Exception:
+        enabled = False
+    return "pending" if enabled else "off"
 CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), "extendx")
 SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
 AUTOSTART_FILE = os.path.join(GLib.get_user_config_dir(), "autostart", APP_ID + ".desktop")
@@ -309,6 +338,15 @@ class MainWindow(Adw.ApplicationWindow):
         self.pen_row.add_suffix(self.pen_btn)
         group.add(self.pen_row)
         self.refresh_pen()
+
+        # Windows that were on the device go back to it when it reconnects (GNOME extension).
+        self.windows_row = Adw.ActionRow(title="Put Windows Back")
+        self.windows_btn = Gtk.Button(label="Turn On", valign=Gtk.Align.CENTER)
+        self.windows_btn.add_css_class("suggested-action")
+        self.windows_btn.connect("clicked", lambda *_: app.enable_windows_ext())
+        self.windows_row.add_suffix(self.windows_btn)
+        group.add(self.windows_row)
+        self.refresh_windows_ext()
         page.append(group)
 
         clamp = Adw.Clamp(maximum_size=560, child=page)
@@ -326,6 +364,7 @@ class MainWindow(Adw.ApplicationWindow):
         if self.get_visible():
             self.refresh_addresses()
             self.refresh_pen()
+            self.refresh_windows_ext()
         return True
 
     def refresh_pen(self):
@@ -334,6 +373,17 @@ class MainWindow(Adw.ApplicationWindow):
             "On: a stylus draws with pressure and tilt, and resting your palm is ignored" if on else
             "Off: your device's pen works like a finger. Turning it on needs your password once.")
         self.pen_btn.set_visible(not on)
+
+    def refresh_windows_ext(self):
+        state = windows_ext_state()
+        self.windows_row.set_subtitle({
+            "on": "On: when your device reconnects, the windows that were on it move back",
+            "pending": "Almost done: log out and back in once to finish turning it on",
+            "broken": "Not working with this version of GNOME. Update ExtendX.",
+            "off": "Off: when your device reconnects, its windows stay on this screen. "
+                   "Turning it on adds a small GNOME extension.",
+        }[state])
+        self.windows_btn.set_visible(state == "off")
 
     def _on_close(self, *_):
         return self.app.on_window_close()
@@ -786,6 +836,33 @@ class ExtendXApp(Adw.Application):
                 return True
             GLib.timeout_add(300, check)
         proc.wait_async(None, done)
+
+    def enable_windows_ext(self):
+        """Install the extension for this user if GNOME can't find one, and turn it on."""
+        try:
+            if os.path.isdir(WINDOWS_EXT_SOURCE):          # source checkout: keep the copy current
+                shutil.copytree(WINDOWS_EXT_SOURCE, WINDOWS_EXT_USER, dirs_exist_ok=True)
+            elif not os.path.isdir(WINDOWS_EXT_SYSTEM):
+                self.win.toast("The extension is missing. Reinstall ExtendX.")
+                return
+            settings = Gio.Settings(schema_id="org.gnome.shell")
+            enabled = settings.get_strv("enabled-extensions")
+            if WINDOWS_EXT not in enabled:
+                settings.set_strv("enabled-extensions", enabled + [WINDOWS_EXT])
+            if settings.get_boolean("disable-user-extensions"):
+                self.win.toast("GNOME extensions are switched off. Turn them on in the Extensions app.")
+        except (OSError, GLib.Error) as e:
+            self.win.toast(f"Couldn't turn it on: {e}")
+            return
+        try:   # works at once if GNOME already knows the extension (else: at the next login)
+            Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+                "org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Extensions", "EnableExtension",
+                GLib.Variant("(s)", (WINDOWS_EXT,)), None, Gio.DBusCallFlags.NONE, 2000, None)
+        except GLib.Error:
+            pass
+        self.win.refresh_windows_ext()
+        self.win.toast("Put Windows Back is on" if windows_ext_state() == "on" else
+                       "Log out and back in once to finish turning on Put Windows Back")
 
     def open_display_settings(self):
         for cmd in (["gnome-control-center", "display"], ["gnome-control-center", "displays"]):

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Put Windows Back.** Windows that were on your device move back to it when it
+  reconnects, at the same place and size (maximized windows stay maximized). Turn it on in
+  the computer's ExtendX window; it adds a small GNOME extension, so log out and back in
+  once afterwards. Only windows that are still open are moved.
+
 ## 0.3.0
 
 Portrait mode, and a fix for pairing over USB. Update **both** apps.
