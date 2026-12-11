@@ -454,14 +454,16 @@ class StreamClient(
     private fun authenticate(input: DataInputStream): Pair<JSONObject, java.io.InputStream> {
         var hostId = ""
         var hostName = host.ifEmpty { "your computer" }
-        var first = true
+        var greeted = false
         var z: ByteArray? = null
         var t: ByteArray? = null
         var pairKey: ByteArray? = null
         while (true) {
             var line = readLine(input)
-            if (first && usb != null) {
-                // The cable may still hold the tail of an earlier session: skip to the greeting.
+            if (!greeted && usb != null) {
+                // The cable may still hold an earlier session's messages (a greeting and PIN
+                // request nobody read). Acting on those checks the PIN against the wrong key
+                // exchange, so skip everything until the greeting that answers our hello.
                 var skipped = 0
                 var found: String? = greeting(line)
                 while (found == null) {
@@ -469,9 +471,10 @@ class StreamClient(
                     line = readLine(input)
                     found = greeting(line)
                 }
+                if (skipped > 0) Log.i(TAG, "skipped $skipped stale line(s) on the cable")
                 line = found
             }
-            first = false
+            greeted = true
             val msg = JSONObject(line)
             when (msg.optString("auth")) {
                 "" -> {
@@ -550,13 +553,21 @@ class StreamClient(
         return JSONObject(readLine(DataInputStream(reader))) to reader
     }
 
-    /** The computer's greeting (a JSON object with "auth") inside [line], or null. */
+    /**
+     * The computer's greeting to our hello, found in [line], or null. A greeting that echoes
+     * another key's commit answered an earlier session's hello: it's stale. (Computers before
+     * 0.2.1 don't echo it; their greeting is taken as it comes.)
+     */
     private fun greeting(line: String): String? {
         if (!line.contains("\"auth\"")) return null
         var i = line.indexOf('{')
         while (i >= 0) {
             try {
-                if (JSONObject(line.substring(i)).has("auth")) return line.substring(i)
+                val msg = JSONObject(line.substring(i))
+                if (msg.optString("auth") == "hello") {
+                    val echoed = msg.optString("commit")
+                    return if (echoed.isEmpty() || echoed == eph.commit) line.substring(i) else null
+                }
             } catch (_: Exception) {}
             i = line.indexOf('{', i + 1)
         }

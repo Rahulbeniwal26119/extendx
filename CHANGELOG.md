@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Pairing over USB could reject the right PIN.** After an earlier attempt was abandoned,
+  its messages could stay on the cable, and the app checked the PIN against that old session.
+  The app now ignores anything that doesn't answer its own connection. Update both apps.
+
 ## 0.2.0
 
 A big update: mirror your screen, draw with a pen, use a shortcut bar, and everything is now
