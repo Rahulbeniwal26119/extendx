@@ -12,10 +12,19 @@ For ordinary installation and connection questions, use the
 
 ## Current security boundaries
 
-- Pairing uses a PIN, followed by an HMAC challenge–response for paired devices.
-- Video transport is currently **not encrypted**. Use a USB cable for private work and
-  use Wi-Fi on networks you trust.
-- `--no-pairing` disables authentication and is intended for trusted testing setups.
+- Each session starts with an ephemeral P-256 ECDH key exchange. Everything after the
+  handshake (video, cursor, touch, pen, control messages) is encrypted and authenticated with
+  AES-256-GCM, with separate keys per direction and counter nonces.
+- Paired devices prove their pairing key with an HMAC over the handshake transcript, and the
+  pairing key is mixed into the session keys, so an impostor computer can't read or send anything.
+- Pairing: the device commits to its key (a hash in its first message) before seeing the
+  computer's. The six-digit PIN shown on the computer is derived from the handshake transcript and
+  checked on the device, so a man in the middle can't make both sides show the same PIN (one
+  chance in a million per attempt). The pairing key is derived on both sides and never sent.
+- `--no-pairing` skips authentication (the connection is still encrypted, but anyone can
+  connect) and is intended for trusted testing setups.
+- Pairings made by ExtendX 0.1.0 sent the key over the connection; they are no longer accepted,
+  and devices pair again with a PIN.
 - Paired-device data in `trusted.json` and Android signing credentials are private.
 
 These are documented limits of the current implementation. Reports about new weaknesses

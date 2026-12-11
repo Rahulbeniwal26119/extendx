@@ -16,6 +16,9 @@ resizing, and touch input. A usbfs bridge carries the stream over Android Open A
 mode when using a cable. The Kotlin app decodes video with MediaCodec. The virtual monitor
 is removed when the device disconnects.
 
+The connection is encrypted end to end between the Python host and the Android app, so the USB
+bridge only relays encrypted bytes. See [SECURITY.md](../SECURITY.md) for the handshake.
+
 In mirror mode the host records an existing monitor (`RecordMonitor`) instead of creating
 one. The capture helper scales the picture down to fit the device's chosen resolution,
 keeping the monitor's aspect ratio, and scales cursor updates to match. Touches are mapped back

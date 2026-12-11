@@ -35,7 +35,9 @@ picture on both screens? Switch to **mirror** mode at any time.
 | Or mirror your screen | Show the same picture as your computer's main screen, and control it by touch. |
 | USB cable or Wi-Fi | Use Android accessory mode over a data cable, or discover your computer on the local network. |
 | Pair once | Approve the device and enter a six-digit PIN; paired devices can reconnect automatically. |
+| Encrypted | Picture, touch and pen are encrypted (AES-256-GCM, new keys every session), over Wi-Fi and USB. |
 | Responsive cursor and touch | Cursor updates travel separately from video; touches act as touchscreen input. |
+| Shortcut bar | Ctrl, Shift, Alt and Super keys plus Undo, Redo and Esc on the device's screen edge, for touch and pen work without a keyboard. |
 | Pen with pressure | A stylus draws with pressure and tilt, hovers, and uses its buttons and eraser; resting your palm is ignored. Tested with Xournal++. The `.deb` sets this up; from source, click **Enable…** next to **Pen Pressure** once. |
 | Adjustable picture | Change resolution and frame rate from the Android app, within your device's supported settings. |
 | Local and open source | No account, cloud service, or internet connection required. GPL-3.0-or-later. |
@@ -88,8 +90,10 @@ available as an alternative connection method. Paired devices reconnect without 
 ### 3. Arrange your screen
 
 Open **Settings → Displays** on Linux to position the monitor and set its scale. Tap the
-Android app's draggable **⚙** button to switch between extend and mirror, or to change
-resolution, frame rate, or the FPS overlay. You can also pick **Extend** or **Mirror** on the
+Android app's draggable **⚙** button to switch between extend and mirror, to move or hide
+the shortcut bar, or to change resolution, frame rate, or the FPS overlay. On the shortcut bar,
+tap Ctrl, Shift or Alt once and it applies to your next tap or pen stroke; press and hold a key to
+keep it on, and tap it to release. Super on its own opens Activities, like on a keyboard. You can also pick **Extend** or **Mirror** on the
 app's start screen before connecting.
 For workspaces on both screens, choose **Settings → Multitasking → Workspaces on all displays**.
 
@@ -133,8 +137,11 @@ Broader desktop support is a future direction, not a feature of this release.
 **Can it run without internet?** Yes. USB works directly; Wi-Fi uses your local network.
 Neither connection requires an account or cloud service.
 
-**Is the video encrypted?** The current video transport is not encrypted. PIN pairing
-restricts access to approved devices. Use a USB cable for private work and Wi-Fi on networks you trust.
+**Is the connection encrypted?** Yes. Everything after the handshake (picture, cursor, touch
+and pen) is encrypted with AES-256-GCM, using fresh keys for every session from an elliptic-curve
+key exchange, over Wi-Fi and USB alike. Only devices you paired with a PIN can connect, and the PIN
+also checks that nobody is intercepting the pairing. After updating from 0.1.0, each device asks
+for the PIN once more, because older pairings weren't set up this way.
 
 **Does the pen work in drawing apps?** Yes: ExtendX presents the stylus to Linux as a drawing
 tablet, so apps that support pressure use it. We tested handwriting and drawing in
@@ -172,7 +179,8 @@ or [suggest a feature](https://github.com/Rahulbeniwal26119/extendx/issues/new?t
 For development and pull requests, start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Useful areas for contributions include more device/desktop testing, connection reliability,
-accessibility, broader Wayland support through desktop portals, and transport encryption.
+accessibility, broader Wayland support through desktop portals, and security review of the
+encrypted transport.
 Discuss larger changes before implementing them; these are directions for future work.
 
 If ExtendX helps your setup, star the repository, follow releases, or share your experience

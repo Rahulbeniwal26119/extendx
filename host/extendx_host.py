@@ -17,8 +17,10 @@ Run with the *system* python (needs python3-gi + GStreamer), not a virtualenv:
     /usr/bin/python3 extendx_host.py
 """
 import argparse
+import base64
 import collections
 import fcntl
+import hashlib
 import hmac
 import json
 import os
@@ -32,6 +34,10 @@ import threading
 import time
 
 import gi
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 gi.require_version("Gst", "1.0")
 from gi.repository import Gio, GLib, Gst  # noqa: E402
@@ -87,6 +93,7 @@ MSG_MODE = 8   # x: 0 = extend (own monitor), 1 = mirror an existing monitor
 MSG_PEN, MSG_PEN_AXES = 9, 10
 PEN_HOVER, PEN_DOWN, PEN_MOVE, PEN_UP, PEN_LEAVE = 0, 1, 2, 3, 4
 PEN_FLAG_ERASER, PEN_FLAG_BUTTON1, PEN_FLAG_BUTTON2 = 1, 2, 4
+MSG_KEY = 11   # action: 1 press / 0 release, x: X keysym (the device's shortcut bar)
 # Frames sent but not yet acknowledged by the phone. Bounding this keeps latency low:
 # a slow link drops frames instead of piling them up in socket buffers (bufferbloat).
 MAX_INFLIGHT = 3
@@ -158,8 +165,115 @@ def _host_id():
     return hid
 
 
-def auth_proof(key_hex, nonce):
-    return hmac.new(bytes.fromhex(key_hex), ("extendx-auth:" + nonce).encode(), "sha256").hexdigest()
+# --------------------------------------------------------------------------- encryption
+# Everything after the handshake is encrypted (AES-256-GCM), keys from a fresh P-256 ECDH
+# exchange each session. Paired devices mix in their pairing key, so only the computer
+# that paired with them can talk to them. Pairing itself: the device commits to its key
+# first (hash in its hello), and the PIN shown here is derived from the exchange, so a
+# man in the middle can't get the same PIN on both sides. The pairing key never travels.
+ENC_VERSION = 2
+
+
+def _hkdf(ikm, salt, info, n=32):
+    prk = hmac.new(salt or b"\0" * 32, ikm, "sha256").digest()
+    out, t, i = b"", b"", 1
+    while len(out) < n:
+        t = hmac.new(prk, t + info + bytes([i]), "sha256").digest()
+        out += t
+        i += 1
+    return out[:n]
+
+
+def transcript(*parts):
+    """Hash of the handshake: both sides compute it from what they sent and received."""
+    h = hashlib.sha256(b"extendx-v2")
+    for p in parts:
+        p = p.encode() if isinstance(p, str) else p
+        h.update(struct.pack(">I", len(p)) + p)
+    return h.digest()
+
+
+def pairing_pin(t):
+    return f"{int.from_bytes(hashlib.sha256(b'extendx-v2 pin' + t).digest()[:8], 'big') % 10 ** 6:06d}"
+
+
+def auth_proof(key, t):
+    return hmac.new(key, b"extendx-v2 proof" + t, "sha256").hexdigest()
+
+
+def pair_confirm(z, t):
+    return hmac.new(_hkdf(z, b"", b"extendx-v2 confirm" + t), t, "sha256").hexdigest()
+
+
+def new_pairing_key(z, t):
+    return _hkdf(z, b"", b"extendx-v2 pairing" + t)
+
+
+def session_keys(z, pair_key, t):
+    """-> (computer-to-device key, device-to-computer key)"""
+    k = _hkdf(z, pair_key or b"", b"extendx-v2 session" + t, 64)
+    return k[:32], k[32:]
+
+
+class SecureSocket:
+    """Wraps the connection after the handshake: every sendall() becomes one encrypted
+    record (u32 length + AES-GCM ciphertext), recv() returns decrypted bytes. Looks enough
+    like a socket for the session code (sendall, recv, settimeout, shutdown, close)."""
+
+    def __init__(self, sock, send_key, recv_key, pending=b""):
+        self.sock = sock
+        self.tx, self.rx = AESGCM(send_key), AESGCM(recv_key)
+        self.tx_n = self.rx_n = 0
+        self.raw = bytearray(pending)
+        self.plain = bytearray()
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _nonce(n):
+        return b"\0\0\0\0" + struct.pack(">Q", n)
+
+    def sendall(self, data):
+        with self.lock:
+            ct = self.tx.encrypt(self._nonce(self.tx_n), bytes(data), None)
+            self.tx_n += 1
+            self.sock.sendall(struct.pack(">I", len(ct)) + ct)
+
+    def _fill(self, n):
+        while len(self.raw) < n:
+            chunk = self.sock.recv(1 << 16)
+            if not chunk:
+                return False
+            self.raw += chunk
+        return True
+
+    def recv(self, n):
+        while not self.plain:
+            if not self._fill(4):
+                return b""
+            length = struct.unpack_from(">I", self.raw)[0]
+            if length < 16 or length > (64 << 20) + 16:
+                raise ConnectionError("corrupt encrypted record")
+            if not self._fill(4 + length):
+                return b""
+            ct = bytes(self.raw[4:4 + length])
+            del self.raw[:4 + length]
+            try:
+                self.plain += self.rx.decrypt(self._nonce(self.rx_n), ct, None)
+            except InvalidTag:
+                raise ConnectionError("message failed its integrity check") from None
+            self.rx_n += 1
+        out = bytes(self.plain[:n])
+        del self.plain[:n]
+        return out
+
+    def settimeout(self, t):
+        self.sock.settimeout(t)
+
+    def shutdown(self, how):
+        self.sock.shutdown(how)
+
+    def close(self):
+        self.sock.close()
 
 
 EVENTS = False          # --events: JSON status lines on stdout for the desktop app
@@ -283,6 +397,13 @@ class VirtualMonitor:
             return
         self.m.bus.call(RD_BUS, self.rd_path, RD_SESSION, method,
                         GLib.Variant(sig, args), None, Gio.DBusCallFlags.NONE, 1000, None, None)
+
+    def key(self, keysym, pressed):
+        self._rd("NotifyKeyboardKeysym", "(ub)", (keysym, pressed))
+
+    @property
+    def has_input(self):
+        return self.rd_path is not None
 
     def touch(self, action, slot, x, y):
         if action == TOUCH_DOWN:
@@ -604,6 +725,7 @@ class ClientSession:
         self.pen = None             # PenDevice, when the device has a pen and uinput is allowed
         self.pen_axes = (1.0, 0, 0) # pressure, tilt x, tilt y (sent just before each pen event)
         self.pen_area = None        # (monitor rect, desktop rect, when looked up)
+        self.keys_down = set()      # keysyms the device holds (released if it goes away)
         self.codec = None
         self.src_caps = None        # capsfilter that decides the virtual monitor size
         self.node = None            # PipeWire node of the virtual monitor
@@ -662,58 +784,86 @@ class ClientSession:
         return json.loads(line), rest
 
     def _authenticate(self, hello, buf):
-        """Paired devices prove they hold their key; new ones must enter the PIN shown here."""
+        """Key exchange, then: paired devices prove they hold their key; new ones enter the
+        PIN shown here. Afterwards the connection is encrypted (self.sock is replaced)."""
         global _pairing_session
-        if self.args.no_pairing:
-            return buf
         dev = str(hello.get("device_id") or "")[:64]
         name = str(hello.get("name", "device"))[:64]
-        if not dev or not hello.get("auth"):
+        commit = str(hello.get("commit") or "")
+        if hello.get("enc") != ENC_VERSION or not hello.get("auth") or not dev or len(commit) != 64:
             raise RuntimeError("This ExtendX app is too old. Update it to connect.")
+        open_mode = bool(self.args.no_pairing)
         trusted = load_trusted()
+        entry = trusted.get(dev) if not open_mode else None
+        known = bool(entry and entry.get("v") == ENC_VERSION)   # older pairings sent the key in the clear
         nonce = secrets.token_hex(16)
-        known = dev in trusted
-        self._send_line({"v": 1, "auth": "hello", "host_id": host_id(), "host": computer_name(),
-                         "nonce": nonce, "known": known})
+        priv = ec.generate_private_key(ec.SECP256R1())
+        my_pub = priv.public_key().public_bytes(serialization.Encoding.DER,
+                                                serialization.PublicFormat.SubjectPublicKeyInfo)
+        hid = host_id()
+        self._send_line({"v": 1, "auth": "hello", "enc": ENC_VERSION, "host_id": hid, "host": computer_name(),
+                         "nonce": nonce, "known": known, "open": open_mode,
+                         "pub": base64.b64encode(my_pub).decode()})
         msg, buf = self._read_line(buf, 15)
-        if known and isinstance(msg.get("proof"), str):
-            if hmac.compare_digest(auth_proof(trusted[dev]["key"], nonce), msg["proof"]):
-                trusted[dev]["last_seen"] = int(time.time())
-                save_trusted(trusted)
-                self.device_id = dev
-                return buf
-            log(f"! {name} ({self.addr[0]}) sent a wrong key, asking for a PIN")
+        if msg.get("cancel"):
+            raise RuntimeError("cancelled on the device")
+        try:
+            dev_pub = base64.b64decode(str(msg.get("pub", "")), validate=True)
+        except ValueError:
+            dev_pub = b""
+        if not dev_pub or not hmac.compare_digest(hashlib.sha256(dev_pub).hexdigest(), commit.lower()):
+            raise RuntimeError("the device's key doesn't match what it promised")
+        try:
+            peer = serialization.load_der_public_key(dev_pub)
+            z = priv.exchange(ec.ECDH(), peer)
+        except (ValueError, TypeError):
+            raise RuntimeError("the device sent an unusable key") from None
+        t = transcript(dev, hid, nonce, commit, my_pub, dev_pub)
 
+        pair_key = None
+        if open_mode:
+            self._send_line({"v": 1, "auth": "ok"})
+        elif known and isinstance(msg.get("proof"), str) and hmac.compare_digest(
+                auth_proof(bytes.fromhex(entry["key"]), t), msg["proof"]):
+            pair_key = bytes.fromhex(entry["key"])
+            trusted[dev]["last_seen"] = int(time.time())
+            save_trusted(trusted)
+            self.device_id = dev
+            self._send_line({"v": 1, "auth": "ok"})
+        else:
+            if known and msg.get("proof"):
+                log(f"! {name} ({self.addr[0]}) sent a wrong key, asking for a PIN")
+            pair_key, buf = self._pair(dev, name, z, t, buf)
+            self._send_line({"v": 1, "auth": "paired"})
+        to_dev, from_dev = session_keys(z, pair_key, t)
+        self.sock = SecureSocket(self.sock, to_dev, from_dev, pending=buf)
+        return b""
+
+    def _pair(self, dev, name, z, t, buf):
+        """New device: show the PIN; the device checks it and confirms. -> (key, buf)"""
+        global _pairing_session
         if not _pairing_lock.acquire(blocking=False):
             raise RuntimeError("Another device is pairing right now. Try again in a minute.")
         try:
             _pairing_session = self
-            pin = f"{secrets.randbelow(10 ** 6):06d}"
+            pin = pairing_pin(t)
             log(f"  PAIRING {name} ({self.addr[0]}): enter PIN {pin} on the device")
             event("pair_request", name=name, address=self.addr[0], pin=pin, device_id=dev)
-            tries = PIN_TRIES
-            self._send_line({"v": 1, "auth": "pin", "tries": tries})
-            deadline = time.time() + PIN_TIMEOUT
-            while True:
-                msg, buf = self._read_line(buf, max(1, deadline - time.time()))
-                if msg.get("cancel"):
-                    raise RuntimeError("pairing cancelled on the device")
-                if hmac.compare_digest(str(msg.get("pin", "")), pin):
-                    break
-                tries -= 1
-                if tries <= 0:
-                    raise RuntimeError("wrong PIN, pairing failed")
-                self._send_line({"v": 1, "auth": "pin", "tries": tries, "wrong": True})
-            key = secrets.token_hex(32)
+            self._send_line({"v": 1, "auth": "pin", "tries": PIN_TRIES})
+            msg, buf = self._read_line(buf, PIN_TIMEOUT)
+            if msg.get("cancel"):
+                raise RuntimeError("pairing cancelled on the device")
+            if not hmac.compare_digest(str(msg.get("confirm", "")), pair_confirm(z, t)):
+                raise RuntimeError("pairing failed: the PIN didn't match")
+            key = new_pairing_key(z, t)
             trusted = load_trusted()
-            trusted[dev] = {"name": name, "key": key, "added": int(time.time()),
+            trusted[dev] = {"name": name, "key": key.hex(), "v": ENC_VERSION, "added": int(time.time()),
                             "last_seen": int(time.time())}
             save_trusted(trusted)
-            self._send_line({"v": 1, "auth": "paired", "key": key})
             log(f"  paired with {name}")
             event("pair_done", ok=True, name=name, device_id=dev)
             self.device_id = dev
-            return buf
+            return key, buf
         except Exception as e:
             event("pair_done", ok=False, name=name, device_id=dev, message=str(e))
             raise
@@ -1049,6 +1199,8 @@ class ClientSession:
                         self.pen_axes = (x, sx, sy)
                     elif typ == MSG_PEN:
                         self._pen(action, slot, x, y)
+                    elif typ == MSG_KEY:
+                        self._key(int(x), action == 1)
                     elif typ == MSG_MODE:
                         threading.Thread(target=self.set_mode, args=(x >= 0.5,), daemon=True).start()
                     elif typ == MSG_KEYFRAME:
@@ -1073,6 +1225,28 @@ class ClientSession:
         except (OSError, GLib.Error, EOFError):
             pass
         self.close()
+
+    def _key(self, keysym, pressed):
+        mon = self.monitor
+        if mon is None or not 0 < keysym < 0x1000000:
+            return
+        if pressed:
+            self.keys_down.add(keysym)
+        elif keysym in self.keys_down:
+            self.keys_down.discard(keysym)
+        else:
+            return
+        mon.key(keysym, pressed)
+
+    def _release_keys(self):
+        """No modifier may stay held after the device leaves or the stream restarts."""
+        mon, keys, self.keys_down = self.monitor, self.keys_down, set()
+        if mon is not None:
+            for k in keys:
+                try:
+                    mon.key(k, False)
+                except GLib.Error:
+                    pass
 
     def _pen_target(self):
         """Where the device's screen is on the desktop -> (monitor rect, desktop rect).
@@ -1138,6 +1312,7 @@ class ClientSession:
                 log("! mirroring needs the native capture helper")
                 return
             log(f"  switching to {'mirror' if mirror else 'extend'} mode")
+            self._release_keys()
             old, self.pipeline = self.pipeline, None
             if old is not None:
                 old.set_state(Gst.State.NULL)
@@ -1256,7 +1431,8 @@ class ClientSession:
                         "Install the ExtendX udev rule to enable pressure.")
             header = json.dumps({"v": 1, "codec": codec, "width": w, "height": h,
                                  "mode": self.mode_name(), "modes": self.modes(),
-                                 "pen": self.pen is not None}) + "\n"
+                                 "pen": self.pen is not None,
+                                 "keys": bool(self.monitor and self.monitor.has_input)}) + "\n"
             # header must go out before any frame or cursor packet
             with self.send_lock:
                 self.sock.sendall(header.encode())
@@ -1294,6 +1470,7 @@ class ClientSession:
         self.sock.close()
         with self.pipe_lock:
             p, self.pipeline = self.pipeline, None
+        self._release_keys()          # before the monitor (and its input session) goes
         mon, self.monitor = self.monitor, None
         pen, self.pen = self.pen, None
         if pen is not None:

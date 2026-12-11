@@ -225,6 +225,10 @@ class MainActivity : Activity() {
                 "Tap the faint ⚙ button to switch between extend and mirror, or change resolution, " +
                     "frame rate and the FPS counter. Drag it anywhere.",
                 "Touch works like a touchscreen: tap to click, drag to move or scroll.",
+                "The bar on the screen's edge has Ctrl, Shift, Alt and Super, plus Undo, Redo and Esc. " +
+                    "Tap Ctrl, Shift or Alt once and it applies to your next tap or pen stroke. " +
+                    "Press and hold a key to keep it on; tap it to release. Super opens Activities. " +
+                    "Move or hide the bar with ⚙ › Shortcut bar.",
                 "Small text? On the computer, open Settings › Displays and set this screen's scale to 200%.",
                 "For the smoothest picture, set this device's screen refresh rate to its highest.",
             ))
@@ -278,7 +282,8 @@ class MainActivity : Activity() {
 
         // --- footer
         val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }
-        col.addView(text("ExtendX $version  ·  Works offline. Nothing leaves your own network.", 13f, MUTED).apply {
+        col.addView(text("ExtendX $version  ·  Works offline. Encrypted. Nothing leaves your own network.",
+            13f, MUTED).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(28), 0, 0)
         })

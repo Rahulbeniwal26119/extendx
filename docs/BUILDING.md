@@ -6,7 +6,7 @@ For the Linux host:
 
 ```bash
 sudo apt install gcc pkg-config libpipewire-0.3-dev libgstreamer1.0-dev \
-    libgstreamer-plugins-base1.0-dev python3-gi gir1.2-gstreamer-1.0 \
+    libgstreamer-plugins-base1.0-dev python3-gi python3-cryptography gir1.2-gstreamer-1.0 \
     gir1.2-gtk-4.0 gir1.2-adw-1 gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-ugly gstreamer1.0-pipewire
 host/capture/build.sh
