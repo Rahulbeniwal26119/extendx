@@ -16,6 +16,12 @@ resizing, and touch input. A usbfs bridge carries the stream over Android Open A
 mode when using a cable. The Kotlin app decodes video with MediaCodec. The virtual monitor
 is removed when the device disconnects.
 
+In mirror mode the host records an existing monitor (`RecordMonitor`) instead of creating
+one. The capture helper scales the picture down to fit the device's chosen resolution,
+keeping the monitor's aspect ratio, and scales cursor updates to match. Touches are mapped back
+to the monitor's own pixels. The Android app can switch modes on a live connection; the host
+restarts the stream and sends a new size.
+
 | Path | Purpose |
 | --- | --- |
 | [`host/`](../host/) | Python host, GTK4/libadwaita app, and native capture/USB helpers |

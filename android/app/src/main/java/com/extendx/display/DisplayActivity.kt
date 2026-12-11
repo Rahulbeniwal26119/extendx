@@ -26,7 +26,7 @@ import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Fullscreen surface that shows the virtual monitor and sends touches back. */
+/** Fullscreen surface that shows the virtual monitor (or the mirrored screen) and sends touches back. */
 class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
 
     private lateinit var root: FrameLayout
@@ -119,6 +119,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             deviceId = Pairing.deviceId(this),
             pairing = Pairing.store(this),
             usb = usb,
+            mirror = prefs.getBoolean(PREF_MIRROR, false),
         ).also { it.start() }
         applyFrameRate(holder, chosenFps())
     }
@@ -145,6 +146,18 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
     override fun onStarted(width: Int, height: Int) = runOnUiThread { fitSurface(width, height) }
 
     override fun onFirstFrame() = runOnUiThread { status.visibility = View.GONE }
+
+    override fun onChangeApplied() = runOnUiThread { status.visibility = View.GONE }
+
+    private val hideStatus = Runnable { status.visibility = View.GONE }
+
+    /** "Switching…" until the new stream arrives; never left up for good. */
+    private fun showSwitching(text: String) {
+        status.text = text
+        status.visibility = View.VISIBLE
+        root.removeCallbacks(hideStatus)
+        root.postDelayed(hideStatus, 10_000)
+    }
 
     override fun onCursor(x: Int, y: Int, visible: Boolean) {
         cursorX = x
@@ -238,23 +251,45 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
     private fun showMenu() {
         val c = client ?: return
         val fpsOn = prefs.getBoolean(PREF_SHOW_FPS, true)
-        val items = arrayOf(
-            "Resolution:  ${c.streamW} × ${c.streamH}  ›",
-            "Frame rate:  ${chosenFps()} fps  ›",
-            if (fpsOn) "Hide FPS counter" else "Show FPS counter",
-            "Disconnect",
-        )
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        actions += "Mode:  ${if (c.mirroring) "Mirror screen" else "Extend display"}  ›" to { showModeMenu() }
+        actions += "Resolution:  ${c.streamW} × ${c.streamH}  ›" to { showResolutionMenu() }
+        actions += "Frame rate:  ${chosenFps()} fps  ›" to { showFrameRateMenu() }
+        actions += (if (fpsOn) "Hide FPS counter" else "Show FPS counter") to {
+            prefs.edit().putBoolean(PREF_SHOW_FPS, !fpsOn).apply()
+            updateFpsVisibility()
+        }
+        actions += "Disconnect" to { finish() }
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("ExtendX settings")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showResolutionMenu()
-                    1 -> showFrameRateMenu()
-                    2 -> {
-                        prefs.edit().putBoolean(PREF_SHOW_FPS, !fpsOn).apply()
-                        updateFpsVisibility()
-                    }
-                    3 -> finish()
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
+            .show()
+    }
+
+    // --- mode: add a display, or show the computer's own screen
+    private fun showModeMenu() {
+        val c = client ?: return
+        val labels = arrayOf(
+            (if (!c.mirroring) "✓  " else "     ") + "Extend display   (a separate screen)",
+            (if (c.mirroring) "✓  " else "     ") + "Mirror screen   (same picture as the computer)",
+        )
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Display mode")
+            .setItems(labels) { _, which ->
+                val mirror = which == 1
+                prefs.edit().putBoolean(PREF_MIRROR, mirror).apply()
+                if (mirror && !c.canMirror) {
+                    // An older ExtendX on the computer: it would ignore the request.
+                    AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Mirroring isn't available yet")
+                        .setMessage("The ExtendX running on the computer can't mirror. Update it, or quit " +
+                            "and reopen it if you just updated, then connect again. This device will " +
+                            "mirror from then on.")
+                        .setPositiveButton("OK", null)
+                        .show()
+                } else if (mirror != c.mirroring) {
+                    c.requestMode(mirror)
+                    showSwitching(if (mirror) "Switching to mirroring…" else "Switching to extended display…")
                 }
             }
             .show()
@@ -352,21 +387,21 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         val c = client ?: return
         val choices = resolutionChoices()
         val (nw, _) = nativeSize()
-        val current = c.streamW
+        // Mirroring keeps the computer's shape, so the picture rarely matches a choice exactly.
+        val current = if (c.mirroring) chosenResolution().first else c.streamW
         val labels = choices.map { (w, h) ->
             val pct = (w * 100f / nw).roundToInt()
             val tag = if (w == nw) "native" else "$pct%"
             (if (w == current) "✓  " else "     ") + "$w × $h   ($tag)"
         }
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Display resolution")
+            .setTitle(if (c.mirroring) "Largest picture size" else "Display resolution")
             .setItems(labels.toTypedArray()) { _, which ->
                 val (w, h) = choices[which]
                 prefs.edit().putInt(PREF_WIDTH, if (w == nw) 0 else w).apply()
                 if (w != current) {
                     c.requestResize(w, h)
-                    status.text = "Switching to $w × $h…"
-                    status.visibility = View.VISIBLE
+                    showSwitching("Switching to $w × $h…")
                 }
             }
             .show()
@@ -398,6 +433,8 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
     private val ticker = Handler(Looper.getMainLooper())
     private var lastFrames = 0
     private var lastBytes = 0L
+    private var lastDecN = 0
+    private var lastDecNanos = 0L
     private var lastTick = 0L
     private val tick = object : Runnable {
         override fun run() {
@@ -411,9 +448,18 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
                 val mbit = (bytes - lastBytes) * 8 / secs / 1_000_000f
                 val ll = if (c.decoderName.contains("lowlatency", ignoreCase = true) ||
                     c.decoderName.contains("low_latency", ignoreCase = true)) "  LL" else ""
-                fpsView.text = String.format("%3d fps  %4.1f Mbit/s  %d×%d  %d Hz%s", fps, mbit, c.streamW, c.streamH, currentRefresh(), ll)
+                val decN = c.decodedFrames.get()
+                val decNanos = c.decodeNanos.get()
+                val worst = c.worstDecodeNanos.getAndSet(0) / 1_000_000f
+                val dec = if (decN > lastDecN) (decNanos - lastDecNanos) / (decN - lastDecN) / 1_000_000f else 0f
+                fpsView.text = String.format("%3d fps  %4.1f Mbit/s  %d×%d  %d Hz%s  decode %.0f ms",
+                    fps, mbit, c.streamW, c.streamH, currentRefresh(), ll, dec)
+                if (decN > lastDecN) android.util.Log.i("ExtendX", String.format(
+                    "stats fps=%d decode_avg=%.1fms decode_max=%.1fms frames=%d", fps, dec, worst, decN - lastDecN))
                 lastFrames = frames
                 lastBytes = bytes
+                lastDecN = decN
+                lastDecNanos = decNanos
             } else if (c != null) {
                 lastFrames = c.renderedFrames.get()
                 lastBytes = c.receivedBytes.get()
@@ -550,6 +596,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         private const val PREF_BTN_Y = "btn_y"
         private const val PREF_SHOW_FPS = "show_fps"
         private const val PREF_FPS = "fps"
+        const val PREF_MIRROR = "mirror"
         private const val TOUCH_DOWN = 0
         private const val TOUCH_MOVE = 1
         private const val TOUCH_UP = 2

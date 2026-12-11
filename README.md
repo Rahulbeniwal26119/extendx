@@ -26,11 +26,13 @@ Drag windows onto a separate screen, control it by touch, and keep your setup lo
 
 Keep documentation beside your editor, give a terminal or chat its own screen, or turn a
 spare Android tablet into a reference display. ExtendX creates an independent virtual
-monitor: arrange it in **Settings → Displays** and drag windows onto it.
+monitor: arrange it in **Settings → Displays** and drag windows onto it. Prefer the same
+picture on both screens? Switch to **mirror** mode at any time.
 
 | Feature | What you get |
 | --- | --- |
 | A separate display | Extend your desktop with its own resolution, position, and scale. |
+| Or mirror your screen | Show the same picture as your computer's main screen, and control it by touch. |
 | USB cable or Wi-Fi | Use Android accessory mode over a data cable, or discover your computer on the local network. |
 | Pair once | Approve the device and enter a six-digit PIN; paired devices can reconnect automatically. |
 | Responsive cursor and touch | Cursor updates travel separately from video; touches act as touchscreen input. |
@@ -85,7 +87,9 @@ available as an alternative connection method. Paired devices reconnect without 
 ### 3. Arrange your screen
 
 Open **Settings → Displays** on Linux to position the monitor and set its scale. Tap the
-Android app's draggable **⚙** button to change resolution, frame rate, or the FPS overlay.
+Android app's draggable **⚙** button to switch between extend and mirror, or to change
+resolution, frame rate, or the FPS overlay. You can also pick **Extend** or **Mirror** on the
+app's start screen before connecting.
 For workspaces on both screens, choose **Settings → Multitasking → Workspaces on all displays**.
 
 Closing the desktop window keeps sharing active. Reopen ExtendX to stop it, or enable
@@ -111,8 +115,11 @@ Android screens were captured from the app. See the [full gallery and image cred
 
 ## Frequently asked questions
 
-**Is this screen mirroring?** ExtendX adds an independent monitor. Move different windows
-onto it and arrange it alongside your existing screens in GNOME.
+**Can it mirror my screen?** Yes. By default ExtendX adds an independent monitor; choose
+**Mirror** on the app's start screen, or tap **⚙ → Mode → Mirror screen** while connected, to show
+your computer's primary screen instead. The picture keeps the
+computer's shape and is scaled down to fit the device, so you may see black bars. The app remembers
+your choice. To mirror a different monitor, run the host with `--mirror-monitor <connector>`.
 
 **Does it work on Windows, macOS, KDE, or X11?** The current host supports GNOME on Wayland.
 Broader desktop support is a future direction, not a feature of this release.
@@ -125,6 +132,7 @@ restricts access to approved devices. Use a USB cable for private work and Wi-Fi
 
 **What frame rate will I get?** It depends on the device, its Android refresh-rate setting,
 encoder, and connection. Choose supported settings in the app; screenshots are not performance claims.
+The FPS overlay shows the device's decode time, and the desktop window shows the link's round trip.
 
 **The device does not connect.** Check the approval prompts and USB data cable, or try the
 computer's address manually over Wi-Fi. See [Troubleshooting](docs/TROUBLESHOOTING.md).

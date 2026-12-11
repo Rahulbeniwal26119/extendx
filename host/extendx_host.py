@@ -10,6 +10,9 @@ How it works
   4. Touches from the phone come back and are injected with Mutter's RemoteDesktop API.
   5. When the phone disconnects, the virtual monitor is removed ("unplugged").
 
+Mirror mode records an existing monitor (RecordMonitor) instead of adding one: the device
+shows the same picture as that screen, scaled down to fit, and touches act on it.
+
 Run with the *system* python (needs python3-gi + GStreamer), not a virtualenv:
     /usr/bin/python3 extendx_host.py
 """
@@ -77,6 +80,7 @@ def wait_for_monitor_teardowns(limit=5.0):
 ACK_TIMEOUT = 8.0  # seconds without a frame ack before the device counts as gone
 HEARTBEAT_TIMEOUT = 5.0  # seconds of silence from a heartbeat-sending device before it counts as gone
 MSG_TOUCH, MSG_KEYFRAME, MSG_ACK, MSG_RESIZE, MSG_FPS, MSG_BYE, MSG_PING = 1, 2, 3, 4, 5, 6, 7  # resize: x=w y=h; fps: x
+MSG_MODE = 8   # x: 0 = extend (own monitor), 1 = mirror an existing monitor
 # Frames sent but not yet acknowledged by the phone. Bounding this keeps latency low:
 # a slow link drops frames instead of piling them up in socket buffers (bufferbloat).
 MAX_INFLIGHT = 3
@@ -186,14 +190,18 @@ class Mutter:
 
 
 class VirtualMonitor:
-    """One Mutter virtual monitor (+ optional remote-desktop session for input)."""
+    """One Mutter virtual monitor (+ optional remote-desktop session for input).
+
+    With a connector ("" = the primary monitor) it records that existing monitor instead:
+    mirror mode. Nothing is added to the desktop then."""
 
     CURSOR_HIDDEN, CURSOR_EMBEDDED, CURSOR_METADATA = 0, 1, 2
 
-    def __init__(self, mutter: Mutter, want_input=True, cursor_mode=1):
+    def __init__(self, mutter: Mutter, want_input=True, cursor_mode=1, connector=None):
         self.m = mutter
         self.want_input = want_input
         self.cursor_mode = cursor_mode
+        self.connector = connector
         self.rd_path = self.sc_path = self.stream_path = None
         self.node_id = None
         self._sub = None
@@ -212,13 +220,20 @@ class VirtualMonitor:
 
         self.sc_path = self.m.call(SC_BUS, SC_PATH, SC_IFACE, "CreateSession",
                                    GLib.Variant("(a{sv})", (props,)), "(o)")[0]
-        self.stream_path = self.m.call(
-            SC_BUS, self.sc_path, SC_SESSION, "RecordVirtual",
-            GLib.Variant("(a{sv})", ({
-                # 1 = cursor drawn into the picture; 2 = sent separately as metadata
-                "cursor-mode": GLib.Variant("u", self.cursor_mode),
-                "is-platform": GLib.Variant("b", True),  # behave like a real monitor
-            },)), "(o)")[0]
+        if self.connector is not None:
+            self.stream_path = self.m.call(
+                SC_BUS, self.sc_path, SC_SESSION, "RecordMonitor",
+                GLib.Variant("(sa{sv})", (self.connector, {
+                    "cursor-mode": GLib.Variant("u", self.cursor_mode),
+                })), "(o)")[0]
+        else:
+            self.stream_path = self.m.call(
+                SC_BUS, self.sc_path, SC_SESSION, "RecordVirtual",
+                GLib.Variant("(a{sv})", ({
+                    # 1 = cursor drawn into the picture; 2 = sent separately as metadata
+                    "cursor-mode": GLib.Variant("u", self.cursor_mode),
+                    "is-platform": GLib.Variant("b", True),  # behave like a real monitor
+                },)), "(o)")[0]
 
         got = threading.Event()
 
@@ -237,7 +252,8 @@ class VirtualMonitor:
         self._started = True
 
         if not got.wait(timeout):
-            raise RuntimeError("GNOME did not create the virtual monitor stream")
+            raise RuntimeError("GNOME did not start the screen stream" if self.connector is not None
+                               else "GNOME did not create the virtual monitor stream")
         return self.node_id
 
     def stop(self):
@@ -367,10 +383,10 @@ class NativePipeline:
     """Runs capture/extendx-capture for one stream size. Looks enough like a Gst.Pipeline
     (set_state / get_bus().remove_signal_watch()) for the session's rebuild/teardown code."""
 
-    def __init__(self, session, node, w, h, fps, launch):
+    def __init__(self, session, node, w, h, fps, launch, mirror=False):
         self.s = session
         self.argv = [HELPER, "--node", str(node), "--width", str(w), "--height", str(h),
-                     "--fps", str(fps), "--encode", launch]
+                     "--fps", str(fps), "--encode", launch] + (["--mirror"] if mirror else [])
         self.size = (w, h)
         self.proc = None
         self.stopped = False
@@ -429,6 +445,8 @@ class NativePipeline:
                     self.s._send_sprite(*struct.unpack_from("<iiII", data), data[16:])
                 elif typ == 4:
                     self.size = struct.unpack("<II", data)
+                elif typ == 6:      # mirroring: the monitor's own size (touches map to it)
+                    self.s.src_size = struct.unpack("<II", data)
                 elif typ == 5:
                     g, e, c = struct.unpack("<III", data)
                     self.s.helper_stats = (self.s.helper_stats[0] + g, self.s.helper_stats[1] + e,
@@ -460,7 +478,9 @@ class ClientSession:
         self.inflight = 0
         self.cv = threading.Condition()
         self.stats = {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
-        self.size = (0, 0)          # current monitor size (what touches map to)
+        self.size = (0, 0)          # current stream size (what touches map to, unless mirroring)
+        self.mirror = False         # recording an existing monitor instead of adding one
+        self.src_size = None        # mirroring: the mirrored monitor's size, before scaling
         self.codec = None
         self.src_caps = None        # capsfilter that decides the virtual monitor size
         self.node = None            # PipeWire node of the virtual monitor
@@ -480,6 +500,8 @@ class ClientSession:
         self.last_rx = time.monotonic()
         self.heartbeat = False
         self.enc_in = collections.deque(maxlen=16)  # encoder input times, for latency stats
+        self.sent_at = collections.deque(maxlen=64)  # send times of unacked frames (acks come in order)
+        self.rtt = []                                # frame -> ack round trips this period (ms)
         self.failed = threading.Event()
         self.first_frame = threading.Event()
 
@@ -592,7 +614,7 @@ class ClientSession:
                 return None
             launch, codec = made
             self.sink = None
-            return codec, NativePipeline(self, node, w, h, fps, launch)
+            return codec, NativePipeline(self, node, w, h, fps, launch, mirror=self.mirror)
         made = make_encoder(enc_name, fps, kbps)
         if made is None:
             return None
@@ -771,6 +793,8 @@ class ClientSession:
                 self.inflight += 1
         with self.send_lock:
             self.sock.sendall(struct.pack(FRAME_HDR, len(data), flags, pts) + data)
+        if self.acks:
+            self.sent_at.append(time.monotonic())
 
     def _sender(self):
         sent_size = self.size
@@ -798,8 +822,10 @@ class ClientSession:
         while self.alive:
             time.sleep(period)
             st = self.stats
+            rtt, self.rtt = self.rtt, []
+            rtt_avg = round(sum(rtt) / len(rtt), 1) if rtt else None
             event("stats", fps=round(st["sent"] / period), mbit=round(st["bytes"] * 8 / period / 1e6, 1),
-                  dropped=st["dropped"])
+                  dropped=st["dropped"], rtt=rtt_avg, rtt_max=round(max(rtt), 1) if rtt else None)
             if not self.args.stats:
                 self.stats = {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
                 self.helper_stats = (0, 0, 0, 0)
@@ -808,8 +834,9 @@ class ClientSession:
             hs, self.helper_stats = self.helper_stats, (0, 0, 0, 0)
             native = (f"  | GNOME {hs[0] / period:.0f} fps (peak {hs[3]}), encoded {hs[1] / period:.0f} fps, "
                       f"cursor {hs[2] / period:.0f}/s") if self.capture == "native" else ""
+            link = f"  link {rtt_avg} ms (max {max(rtt):.0f})" if rtt else ""
             log(f"  {st['sent'] / period:.0f} fps  {st['bytes'] * 8 / period / 1e6:.1f} Mbit/s  "
-                f"dropped {st['dropped']}  encode {lat:.1f} ms  in-flight {self.inflight}{native}")
+                f"dropped {st['dropped']}  encode {lat:.1f} ms  in-flight {self.inflight}{link}{native}")
             self.stats = {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
 
     def resize(self, w, h):
@@ -886,10 +913,15 @@ class ClientSession:
                     typ, action, slot, x, y = struct.unpack_from(INPUT_FMT, buf)
                     buf = buf[INPUT_LEN:]
                     if typ == MSG_TOUCH:
-                        w, h = self.size
+                        # Mirroring: the picture is scaled; GNOME wants the monitor's pixels.
+                        w, h = self.src_size if self.mirror and self.src_size else self.size
                         x = min(max(x, 0.0), 1.0) * (w - 1)
                         y = min(max(y, 0.0), 1.0) * (h - 1)
-                        self.monitor.touch(action, slot, x, y)
+                        mon = self.monitor
+                        if mon is not None and w > 0:
+                            mon.touch(action, slot, x, y)
+                    elif typ == MSG_MODE:
+                        threading.Thread(target=self.set_mode, args=(x >= 0.5,), daemon=True).start()
                     elif typ == MSG_KEYFRAME:
                         self._request_keyframe()
                     elif typ == MSG_FPS:
@@ -899,6 +931,8 @@ class ClientSession:
                     elif typ == MSG_BYE:      # device is leaving (needed over USB: no TCP FIN)
                         raise EOFError
                     elif typ == MSG_ACK:
+                        if self.sent_at:   # time for a frame to reach the device and its ack to return
+                            self.rtt.append((time.monotonic() - self.sent_at.popleft()) * 1000)
                         with self.cv:
                             self.inflight = max(0, self.inflight - 1)
                             self.cv.notify()
@@ -911,14 +945,60 @@ class ClientSession:
             pass
         self.close()
 
+    def mode_name(self):
+        return "mirror" if self.mirror else "extend"
+
+    def modes(self):
+        """What this session can switch between. Mirroring needs the native helper."""
+        return ["extend", "mirror"] if self.capture == "native" else ["extend"]
+
+    def _stop_monitor(self):
+        mon, self.monitor = self.monitor, None
+        if mon is None:
+            return
+        mon.stop()
+        if mon.connector is None:   # a virtual monitor was unplugged: GNOME reconfigures
+            with _monitor_gate:
+                _monitor_state["removed_at"] = time.monotonic()
+
+    def set_mode(self, mirror):
+        """Switch between adding a monitor and mirroring one, keeping the connection."""
+        with self.pipe_lock:
+            if not self.alive or self.node is None or mirror == self.mirror:
+                return
+            if mirror and "mirror" not in self.modes():
+                log("! mirroring needs the native capture helper")
+                return
+            log(f"  switching to {'mirror' if mirror else 'extend'} mode")
+            old, self.pipeline = self.pipeline, None
+            if old is not None:
+                old.set_state(Gst.State.NULL)
+                old.get_bus().remove_signal_watch()
+            self.need_key = True
+            self.mirror = mirror
+            cursor_mode = 2 if self.capture == "native" else 1
+            try:
+                codec = self._start_stream(*self.want_size, [self.enc_name], [self.capture], cursor_mode)
+            except (GLib.Error, RuntimeError) as e:
+                log("! mode switch failed:", e)
+                codec = None
+            if codec is None:
+                event("error", message="Could not switch display mode")
+                self.close()
+
     def _start_stream(self, w, h, encoders, captures, cursor_mode):
         """Create the virtual monitor and the first working capture+encoder. -> codec/None"""
         if self.monitor is not None:
-            self.monitor.stop()
+            self._stop_monitor()
         wait_for_monitor_teardowns()
-        self.monitor = VirtualMonitor(self.m, want_input=not self.args.no_input, cursor_mode=cursor_mode)
+        self.src_size = None
+        self.monitor = VirtualMonitor(self.m, want_input=not self.args.no_input, cursor_mode=cursor_mode,
+                                      connector=self.args.mirror_monitor if self.mirror else None)
         node = self.monitor.start()
-        log(f"  virtual monitor ready (pipewire node {node}) — see Settings › Displays")
+        if self.mirror:
+            log(f"  mirroring {self.args.mirror_monitor or 'the primary monitor'} (pipewire node {node})")
+        else:
+            log(f"  virtual monitor ready (pipewire node {node}) — see Settings › Displays")
         for capture, enc in [(c, e) for c in captures for e in encoders]:
             built = self._build_pipeline(node, enc, w, h, capture)
             if built is None:
@@ -934,8 +1014,9 @@ class ClientSession:
                 log(f"  streaming {codec} via {enc}, {capture} capture @ {self.fps} fps, {self.kbps()} kbps"
                     + (", cursor drawn by the device" if capture == "native" else ""))
                 self.node, self.enc_name, self.want_size, self.capture = node, enc, (w, h), capture
+                sw, sh = getattr(self.pipeline, "size", (w, h))   # mirroring: scaled to fit
                 event("streaming", codec=codec, encoder=enc, capture=capture, fps=self.fps,
-                      kbps=self.kbps(), width=w, height=h)
+                      kbps=self.kbps(), width=sw, height=sh, mode=self.mode_name())
                 return codec
             log(f"! {enc} with {capture} capture failed, trying next")
             self.pipeline.set_state(Gst.State.NULL)
@@ -976,6 +1057,12 @@ class ClientSession:
             if self.args.capture == "native" and not native:
                 log("! native capture unavailable (helper not built, or app too old)")
 
+            if hello.get("mode") == "mirror" or self.args.mirror:
+                if native:
+                    self.mirror = True
+                else:
+                    log("! mirroring needs the native capture helper; adding a display instead")
+
             codec = None
             if native:
                 # GNOME sends the cursor as metadata; the helper forwards every move and the
@@ -984,13 +1071,16 @@ class ClientSession:
                 if codec is None:
                     log("! native capture failed, falling back (cursor drawn into the video)")
             if codec is None:
+                self.mirror = False      # the fallback can't scale a mirrored monitor
                 captures = ["shm"] if self.args.capture in ("auto", "native") else [self.args.capture]
                 codec = self._start_stream(w, h, encoders, captures, cursor_mode=1)
             if codec is None:
                 raise RuntimeError("all encoders failed")
 
+            w, h = getattr(self.pipeline, "size", (w, h))   # mirroring: the scaled picture
             self.size, self.codec = (w, h), codec
-            header = json.dumps({"v": 1, "codec": codec, "width": w, "height": h}) + "\n"
+            header = json.dumps({"v": 1, "codec": codec, "width": w, "height": h,
+                                 "mode": self.mode_name(), "modes": self.modes()}) + "\n"
             # header must go out before any frame or cursor packet
             with self.send_lock:
                 self.sock.sendall(header.encode())
@@ -1037,12 +1127,12 @@ class ClientSession:
                 if mon is not None:
                     mon.stop()
                 if mon is not None or p is not None:
-                    log(f"- {self.addr[0]} disconnected, monitor removed")
+                    log(f"- {self.addr[0]} disconnected" + ("" if self.mirror else ", monitor removed"))
                     event("disconnected", address=self.addr[0], device_id=self.device_id)
             finally:
                 with _monitor_gate:
                     _monitor_state["pending"] -= 1
-                    if mon is not None:
+                    if mon is not None and mon.connector is None:
                         _monitor_state["removed_at"] = time.monotonic()
                     _monitor_gate.notify_all()
             return False
@@ -1259,6 +1349,11 @@ def main():
                     help="cap the monitor's long side (default 2560)")
     ap.add_argument("--encoder", default="auto", help="auto or one of: " + ", ".join(ENCODER_ORDER))
     ap.add_argument("--no-input", action="store_true", help="don't accept touch input")
+    ap.add_argument("--mirror", action="store_true",
+                    help="mirror a monitor for every device instead of adding a display "
+                         "(devices can also choose this themselves)")
+    ap.add_argument("--mirror-monitor", default="", metavar="CONNECTOR",
+                    help="monitor to mirror, e.g. eDP-1 (default: the primary monitor)")
     ap.add_argument("--stats", action="store_true", help="print fps / bitrate / latency every 5 s")
     ap.add_argument("--capture", default="auto", choices=["auto", "native", "dmabuf", "shm"],
                     help="auto/native = capture helper with the cursor drawn by the device "

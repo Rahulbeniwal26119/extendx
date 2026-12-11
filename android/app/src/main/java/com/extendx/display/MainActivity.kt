@@ -74,6 +74,7 @@ class MainActivity : Activity() {
     private var usbCard: View? = null
     private lateinit var autoRow: LinearLayout
     private lateinit var autoText: TextView
+    private val modeTiles = mutableListOf<Pair<Boolean, LinearLayout>>()   // (mirror?, tile)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -107,6 +108,16 @@ class MainActivity : Activity() {
         heroText.addView(text("Turn this screen into a second monitor for your computer.", 16f, MUTED))
         hero.addView(heroText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         col.addView(hero)
+
+        // --- extend or mirror (remembered; also in the ⚙ menu while connected)
+        col.addView(sectionTitle("Display mode"))
+        val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        modes.addView(modeTile(false, "🖥  Extend", "A separate screen. Drag windows onto it."),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        modes.addView(modeTile(true, "🪞  Mirror", "Same picture as the computer's screen."),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        col.addView(modes)
+        paintModeTiles()
 
         // --- computers found
         col.addView(sectionTitle("Your computers"))
@@ -208,7 +219,8 @@ class MainActivity : Activity() {
         col.addView(sectionTitle("While connected"))
         col.addView(card().apply {
             addView(bullets(
-                "Tap the faint ⚙ button for resolution, frame rate and the FPS counter. Drag it anywhere.",
+                "Tap the faint ⚙ button to switch between extend and mirror, or change resolution, " +
+                    "frame rate and the FPS counter. Drag it anywhere.",
                 "Touch works like a touchscreen: tap to click, drag to move or scroll.",
                 "Small text? On the computer, open Settings › Displays and set this screen's scale to 200%.",
                 "For the smoothest picture, set this device's screen refresh rate to its highest.",
@@ -420,6 +432,32 @@ class MainActivity : Activity() {
         row.addView(pillButton("Connect", filled = true) { onClick() })
         return row.also {
             it.layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) }
+        }
+    }
+
+    // --- display mode
+
+    private fun modeTile(mirror: Boolean, title: String, body: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(14), dp(18), dp(14))
+        isClickable = true
+        addView(text(title, 17f, TEXT, bold = true))
+        addView(text(body, 14f, MUTED).apply { setPadding(0, dp(2), 0, 0) })
+        setOnClickListener {
+            prefs.edit().putBoolean(DisplayActivity.PREF_MIRROR, mirror).apply()
+            paintModeTiles()
+        }
+        modeTiles += mirror to this
+    }
+
+    private fun paintModeTiles() {
+        val mirror = prefs.getBoolean(DisplayActivity.PREF_MIRROR, false)
+        for ((m, tile) in modeTiles) {
+            val on = m == mirror
+            tile.background = ripple(rounded(if (on) ACCENT_DEEP else CARD, dp(14).toFloat(),
+                if (on) ACCENT else CARD_BORDER))
+            (tile.getChildAt(0) as TextView).text =
+                (tile.getChildAt(0) as TextView).text.toString().removeSuffix("  ✓") + if (on) "  ✓" else ""
         }
     }
 
