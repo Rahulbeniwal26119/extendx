@@ -105,7 +105,8 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(dp(64), dp(64)).apply { rightMargin = dp(16) })
         val heroText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         heroText.addView(text("ExtendX", 30f, TEXT, bold = true))
-        heroText.addView(text("Turn this screen into a second monitor for your computer.", 16f, MUTED))
+        heroText.addView(text("Use this screen as a second monitor for your computer, or mirror it. " +
+            "Touch and pen work too.", 16f, MUTED))
         hero.addView(heroText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         col.addView(hero)
 
@@ -193,7 +194,9 @@ class MainActivity : Activity() {
         step2Body.addView(tetherButton, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         steps.addView(step2)
         steps.addView(step(3, "Tap your computer above",
-            "A new display appears on the computer. Drag windows onto it, just like a plugged-in monitor."))
+            "Extend: a new display appears on the computer. Drag windows onto it, just like a " +
+                "plugged-in monitor. Mirror: this screen shows the same picture as the computer. " +
+                "Choose under \"Display mode\" at the top, or change it any time with ⚙."))
         col.addView(steps)
 
         // --- one-time setup so plugging in the cable is all it takes
@@ -225,6 +228,22 @@ class MainActivity : Activity() {
                 "Small text? On the computer, open Settings › Displays and set this screen's scale to 200%.",
                 "For the smoothest picture, set this device's screen refresh rate to its highest.",
             ))
+        })
+
+        // --- pen
+        col.addView(sectionTitle("Write and draw with a pen"))
+        col.addView(card().apply {
+            addView(text("Got a stylus? Handwriting and drawing follow how hard you press, like on " +
+                "a real drawing tablet.", 15f, MUTED).apply { setPadding(0, 0, 0, dp(6)) })
+            addView(step(1, "Open a drawing or note app on the computer",
+                "Xournal++ works great for handwriting (we test with it). Krita, GIMP and Inkscape " +
+                    "use pressure too. Drag the app's window onto this screen."))
+            addView(step(2, "Pen acting like a finger?",
+                "On the computer, open ExtendX and click \"Enable…\" next to Pen Pressure in its " +
+                    "settings. It asks for the computer's password once. Then reconnect."))
+            addView(step(3, "Rest your hand on the screen",
+                "While the pen is near the screen, touches from your palm are ignored. The " +
+                    "eraser end of the pen erases in apps that support it."))
         })
 
         // --- manual IP (folded away)

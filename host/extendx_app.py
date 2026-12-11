@@ -810,7 +810,8 @@ class ExtendXApp(Adw.Application):
     def on_about(self, *_):
         about = Adw.AboutDialog(
             application_name="ExtendX", application_icon="extendx", version=VERSION,
-            comments="Use an Android phone or tablet as a real extended monitor. "
+            comments="Use an Android phone or tablet as a real extended monitor, or mirror your "
+                     "screen to it. Touch and pen pressure work too. "
                      "Works offline over Wi-Fi or a USB cable.")
         about.present(self.win)
 
