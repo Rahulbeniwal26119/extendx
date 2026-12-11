@@ -41,7 +41,7 @@ picture on both screens? Switch to **mirror** mode at any time.
 | Pen with pressure | A stylus draws with pressure and tilt, hovers, and uses its buttons and eraser; resting your palm is ignored. Tested with Xournal++. The `.deb` sets this up; from source, click **Enable…** next to **Pen Pressure** once. |
 | Adjustable picture | Change resolution and frame rate from the Android app, within your device's supported settings. |
 | Sound on the device | Hear the computer's sound on your phone or tablet: **⚙ → Sound → This device**. While it's on, ExtendX is the computer's speaker; your usual speaker comes back when you switch back or disconnect. Works when extending and mirroring. |
-| GNOME Helper | Turn on **GNOME Helper** in the computer's ExtendX window: windows that were on your device return to it when it reconnects, at the same place and size, and the pointer stays visible on it. It adds a small GNOME extension; log out and back in once after turning it on. |
+| GNOME Helper | An optional add-on for GNOME that comes with ExtendX. It keeps the pointer visible on your device, and puts windows back on your device when it reconnects. Turn it on once: see [step 4](#4-turn-on-gnome-helper-recommended). |
 | Portrait or landscape | Hold the device upright for a tall display, good for documents, code and chat. It turns automatically; to keep one shape, choose **⚙ → Orientation**. |
 | Local and open source | No account, cloud service, or internet connection required. GPL-3.0-or-later. |
 
@@ -103,6 +103,27 @@ For workspaces on both screens, choose **Settings → Multitasking → Workspace
 Closing the desktop window keeps sharing active. Reopen ExtendX to stop it, or enable
 **Start When I Log In** to have it ready automatically.
 
+### 4. Turn on GNOME Helper (recommended)
+
+GNOME Helper is a small GNOME extension that comes with ExtendX. You don't download anything
+else. It does two things:
+
+- **Keeps the pointer visible on your device.** GNOME 50 (Ubuntu 26.04) often stops telling
+  ExtendX where the pointer is, so without the helper the pointer can freeze or disappear
+  on your device.
+- **Puts your windows back.** Windows that were on your device go back to it, at the same place
+  and size, when it reconnects.
+
+To turn it on:
+
+1. Open **ExtendX** on the computer.
+2. Find the **GNOME Helper** row and click **Turn On**.
+3. **Log out and back in once.** GNOME only loads new extensions when you log in. Until then
+   the row says "Almost done".
+
+When the row says "On", it's working. It appears in GNOME's **Extensions** app as
+**ExtendX GNOME Helper**, where you can also turn it off.
+
 ## Screenshots
 
 <table>
@@ -159,6 +180,9 @@ same way, but haven't been tested yet.
 **What frame rate will I get?** It depends on the device, its Android refresh-rate setting,
 encoder, and connection. Choose supported settings in the app; screenshots are not performance claims.
 The FPS overlay shows the device's decode time, and the desktop window shows the link's round trip.
+
+**The pointer disappears or gets stuck on my device.** Turn on GNOME Helper, see
+[step 4](#4-turn-on-gnome-helper-recommended). This is needed on GNOME 50 (Ubuntu 26.04).
 
 **The device does not connect.** Check the approval prompts and USB data cable, or try the
 computer's address manually over Wi-Fi. See [Troubleshooting](docs/TROUBLESHOOTING.md).

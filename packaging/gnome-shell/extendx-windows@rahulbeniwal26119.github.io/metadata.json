@@ -1,6 +1,6 @@
 {
   "uuid": "extendx-windows@rahulbeniwal26119.github.io",
-  "name": "ExtendX helper",
+  "name": "ExtendX GNOME Helper",
   "description": "Moves windows back onto your ExtendX device's display when it reconnects, and keeps the mouse pointer visible on it. Used by the ExtendX app; it does nothing on its own.",
   "shell-version": ["46", "47", "48", "49", "50"],
   "url": "https://github.com/Rahulbeniwal26119/extendx",

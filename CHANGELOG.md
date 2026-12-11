@@ -8,10 +8,12 @@
   **⚙ → Sound → This device**. While it's on, an "ExtendX" speaker is the computer's output;
   your usual speaker comes back when you switch back or disconnect. Works when extending and
   mirroring. Update both apps.
-- **GNOME Helper.** Windows that were on your device move back to it when it reconnects,
-  at the same place and size (maximized windows stay maximized). Turn it on in the
-  computer's ExtendX window; it adds a small GNOME extension, so log out and back in once
-  afterwards. Only windows that are still open are moved.
+- **GNOME Helper**, a small GNOME extension that comes with ExtendX. It keeps the pointer
+  visible on your device (needed on GNOME 50 / Ubuntu 26.04), and moves windows that were on
+  your device back to it when it reconnects, at the same place and size (maximized windows
+  stay maximized). Only windows that are still open are moved. To turn it on: in the
+  computer's ExtendX window, click **Turn On** next to **GNOME Helper**, then log out and back
+  in once. GNOME's Extensions app lists it as **ExtendX GNOME Helper**.
 
 ### Fixed
 

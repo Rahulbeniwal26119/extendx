@@ -234,8 +234,9 @@ class MainActivity : Activity() {
                     "Move or hide the bar with ⚙ › Shortcut bar.",
                 "Hear the computer's sound here: ⚙ › Sound › This device. The computer's speakers " +
                     "go quiet until you switch back or disconnect.",
-                "Pointer hard to see, or want your windows back where they were after you reconnect? " +
-                    "In ExtendX on the computer, turn on \"GNOME Helper\".",
+                "Pointer disappears or gets stuck? Or want your windows back on this screen when you " +
+                    "reconnect? On the computer, open ExtendX and click Turn On next to " +
+                    "\"GNOME Helper\", then log out and back in once.",
                 "Small text? On the computer, open Settings › Displays and set this screen's scale to 200%.",
                 "For the smoothest picture, set this device's screen refresh rate to its highest.",
             ))

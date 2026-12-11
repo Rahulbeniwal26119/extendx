@@ -11,6 +11,15 @@
   `pen: pressure and tilt enabled` when it works. While the pen is near the screen, finger touches
   are ignored so your palm can rest on it. If you mapped "ExtendX Pen" to one monitor in GNOME's
   Wacom Tablet settings, set it back to all displays.
+- **The pointer disappears, freezes or shows only in part on the device:** update the Android app
+  to 0.4.0 or newer, and turn on **GNOME Helper**: in the computer's ExtendX window, click
+  **Turn On** next to **GNOME Helper**, then log out and back in once. GNOME 50 (Ubuntu 26.04)
+  often stops sending the pointer's position for ExtendX's display; the helper sends it instead.
+- **Windows don't go back to the device when it reconnects:** that is also GNOME Helper's job.
+  Check its row in the ExtendX window says "On". It moves only windows that stayed open, and
+  it forgets them when you log out. GNOME Helper is listed in GNOME's **Extensions** app as
+  **ExtendX GNOME Helper**; if that app shows an error for it, your GNOME version may be newer
+  than this ExtendX supports, so update ExtendX.
 - **Switch back to file transfer:** accessory mode takes over the USB connection. Quit ExtendX or choose **Don't Use**, then unplug and reconnect the device.
 - **USB tethering changes your internet route:** to keep an existing tethering connection from becoming the default route, run `nmcli connection modify "<tethering connection>" ipv4.never-default yes`.
 
