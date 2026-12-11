@@ -801,8 +801,10 @@ class ClientSession:
         my_pub = priv.public_key().public_bytes(serialization.Encoding.DER,
                                                 serialization.PublicFormat.SubjectPublicKeyInfo)
         hid = host_id()
+        # "commit" echoes the device's: over USB the cable can still hold an earlier session's
+        # greeting, and this tells the device which greeting answers its own hello.
         self._send_line({"v": 1, "auth": "hello", "enc": ENC_VERSION, "host_id": hid, "host": computer_name(),
-                         "nonce": nonce, "known": known, "open": open_mode,
+                         "commit": commit, "nonce": nonce, "known": known, "open": open_mode,
                          "pub": base64.b64encode(my_pub).decode()})
         msg, buf = self._read_line(buf, 15)
         if msg.get("cancel"):
