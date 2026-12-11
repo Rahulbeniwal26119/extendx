@@ -114,6 +114,8 @@ class StreamClient(
         private set
     /** The computer can switch between extending and mirroring (newer hosts only). */
     @Volatile var canMirror = false
+    /** The computer makes a portrait monitor when we ask for an upright size. */
+    @Volatile var canRotate = false
         private set
     /** The computer turns the pen into a pressure-sensitive tablet pen (else: a finger). */
     @Volatile var penEnabled = false
@@ -229,6 +231,7 @@ class StreamClient(
                 .put("heartbeat", true) // ping every second, so the computer notices if we vanish
                 .put("mode", if (mirror) "mirror" else "extend")
                 .put("pen", true)   // we send pen pressure and tilt when the computer allows it
+                .put("rotate", true) // an upright size means a portrait monitor
                 .put("enc", Secure.VERSION)
                 .put("commit", eph.commit)   // our key's hash: we can't swap keys mid-handshake
             if (usb != null) hello.put("link", "usb")
@@ -253,6 +256,7 @@ class StreamClient(
             if (header.has("error")) throw IOException(header.getString("error"))
             mirroring = header.optString("mode") == "mirror"
             penKnown = header.has("pen")
+            canRotate = header.optBoolean("rotate", false)
             keysEnabled = header.optBoolean("keys", false)
             penEnabled = header.optBoolean("pen", false)
             canMirror = header.optJSONArray("modes")?.let { m ->

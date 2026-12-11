@@ -721,6 +721,7 @@ class ClientSession:
         self.stats = {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
         self.size = (0, 0)          # current stream size (what touches map to, unless mirroring)
         self.mirror = False         # recording an existing monitor instead of adding one
+        self.rotate = False         # the app can be held upright: portrait sizes are meant
         self.src_size = None        # mirroring: the mirrored monitor's size, before scaling
         self.pen = None             # PenDevice, when the device has a pen and uinput is allowed
         self.pen_axes = (1.0, 0, 0) # pressure, tilt x, tilt y (sent just before each pen event)
@@ -874,12 +875,16 @@ class ClientSession:
             _pairing_lock.release()
 
     def _choose_size(self, w, h):
-        w, h = max(w, h), min(w, h)            # monitors are landscape
+        # Apps that can rotate ask for a portrait monitor when held upright; older apps'
+        # sizes are always taken as landscape. The size cap applies to the long side.
+        portrait = self.rotate and h > w
+        w, h = max(w, h), min(w, h)
         cap = self.args.max_width
         if w > cap:
             h = round(h * cap / w)
             w = cap
-        return w - (w % 2), h - (h % 2)
+        w, h = w - (w % 2), h - (h % 2)
+        return (h, w) if portrait else (w, h)
 
     def _build_pipeline(self, node, enc_name, w, h, capture="shm"):
         fps, kbps = self.fps, self.kbps()
@@ -1322,8 +1327,11 @@ class ClientSession:
             self.need_key = True
             self.mirror = mirror
             cursor_mode = 2 if self.capture == "native" else 1
+            w, h = self.want_size
+            if mirror:   # the picture is fitted into this box: a portrait one would shrink it
+                w, h = max(w, h), min(w, h)
             try:
-                codec = self._start_stream(*self.want_size, [self.enc_name], [self.capture], cursor_mode)
+                codec = self._start_stream(w, h, [self.enc_name], [self.capture], cursor_mode)
             except (GLib.Error, RuntimeError) as e:
                 log("! mode switch failed:", e)
                 codec = None
@@ -1374,6 +1382,7 @@ class ClientSession:
         try:
             self.sock.settimeout(10)
             hello, rest = self._read_hello()
+            self.rotate = bool(hello.get("rotate", False))
             rest = self._authenticate(hello, rest)
             self.sock.settimeout(None)
             if self.on_ready is not None:
@@ -1433,7 +1442,7 @@ class ClientSession:
                         "Install the ExtendX udev rule to enable pressure.")
             header = json.dumps({"v": 1, "codec": codec, "width": w, "height": h,
                                  "mode": self.mode_name(), "modes": self.modes(),
-                                 "pen": self.pen is not None,
+                                 "pen": self.pen is not None, "rotate": True,
                                  "keys": bool(self.monitor and self.monitor.has_input)}) + "\n"
             # header must go out before any frame or cursor packet
             with self.send_lock:
