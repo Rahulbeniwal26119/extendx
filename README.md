@@ -118,11 +118,15 @@ Closing the desktop window keeps sharing active. Reopen ExtendX to stop it, or e
   <tr>
     <td colspan="2"><img src="docs/screenshots/android-pen-xournalpp.jpg" width="100%" alt="Handwriting with varying line width in Xournal++, drawn with a stylus on an Android tablet used as an extended display"></td>
   </tr>
+  <tr><th colspan="2">Hold it upright: a tall screen for a terminal, docs or chat</th></tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/android-portrait-terminal.jpg" width="320" alt="Android tablet held upright showing a full-height terminal split into two panes on a portrait extended display"></td>
+  </tr>
 </table>
 
 Desktop screenshots use demo data; performance counters are illustrative, not benchmarks.
 Android screens were captured from the app; the pen screenshot is a live capture from a
-Lenovo Tab (TB373FU) over USB. See the [full gallery and image credits](docs/screenshots/README.md).
+Lenovo Tab (TB373FU) over USB, as is the portrait terminal. See the [full gallery and image credits](docs/screenshots/README.md).
 
 ## Frequently asked questions
 

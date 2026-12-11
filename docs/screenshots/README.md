@@ -30,9 +30,15 @@ in a decorative frame.
 
 ![Handwriting with pen pressure in Xournal++](android-pen-xournalpp.jpg)
 
+<img src="android-portrait-terminal.jpg" width="320" alt="Portrait extended display showing a full-height terminal split into two panes">
+
 `android-pen-xournalpp.jpg` is a live capture from a Lenovo Tab (TB373FU) connected over USB,
 with handwriting drawn by stylus in Xournal++ on the extended display. Its FPS overlay shows
 real values from that session. It was scaled to 1600 × 1000.
+
+`android-portrait-terminal.jpg` is a live capture from the same tablet held upright: the
+computer's display turned portrait (1840 × 2944 on the tablet) with a terminal split into two
+panes. It was scaled to 800 × 1280.
 
 ## Image credits and licenses
 

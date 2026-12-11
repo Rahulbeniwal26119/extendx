@@ -11,6 +11,8 @@ Portrait mode, and a fix for pairing over USB. Update **both** apps.
   rotation lock). To keep one shape, choose **⚙ → Orientation → Landscape** or **Portrait**.
   When mirroring, the picture stays wide.
 
+  <img src="https://raw.githubusercontent.com/Rahulbeniwal26119/extendx/main/docs/screenshots/android-portrait-terminal.jpg" width="320" alt="Tablet held upright showing a full-height terminal on a portrait extended display">
+
 ### Fixed
 
 - **Pairing over USB could reject the right PIN.** After an earlier attempt was abandoned,
