@@ -33,6 +33,7 @@ picture on both screens? Switch to **mirror** mode at any time.
 | --- | --- |
 | A separate display | Extend your desktop with its own resolution, position, and scale. |
 | Or mirror your screen | Show the same picture as your computer's main screen, and control it by touch. |
+| Or show one window | Put just one window on your device, like presenter notes, a video call or a document, while it stays where it is on your computer. Touch and the pen work inside it. Tap **⚙ → Mode → One window** and pick it; when it closes, your device becomes a separate screen again. Needs [GNOME Helper](#4-turn-on-gnome-helper-recommended). |
 | USB cable or Wi-Fi | Use Android accessory mode over a data cable, or discover your computer on the local network. |
 | Pair once | Approve the device and enter a six-digit PIN; paired devices can reconnect automatically. |
 | Encrypted | Picture, touch and pen are encrypted (AES-256-GCM, new keys every session), over Wi-Fi and USB. |
@@ -41,7 +42,7 @@ picture on both screens? Switch to **mirror** mode at any time.
 | Pen with pressure | A stylus draws with pressure and tilt, hovers, and uses its buttons and eraser; resting your palm is ignored. Tested with Xournal++. The `.deb` sets this up; from source, click **Enable…** next to **Pen Pressure** once. |
 | Adjustable picture | Change resolution and frame rate from the Android app, within your device's supported settings. |
 | Sound on the device | Hear the computer's sound on your phone or tablet: **⚙ → Sound → This device**. While it's on, ExtendX is the computer's speaker; your usual speaker comes back when you switch back or disconnect. Works when extending and mirroring. |
-| GNOME Helper | An optional add-on for GNOME that comes with ExtendX. It keeps the pointer visible on your device, and puts windows back on your device when it reconnects. Turn it on once: see [step 4](#4-turn-on-gnome-helper-recommended). |
+| GNOME Helper | An optional add-on for GNOME that comes with ExtendX. It keeps the pointer visible on your device, puts windows back on your device when it reconnects, and lets you show just one window on it. Turn it on once: see [step 4](#4-turn-on-gnome-helper-recommended). |
 | Portrait or landscape | Hold the device upright for a tall display, good for documents, code and chat. It turns automatically; to keep one shape, choose **⚙ → Orientation**. |
 | Local and open source | No account, cloud service, or internet connection required. GPL-3.0-or-later. |
 
@@ -106,13 +107,15 @@ Closing the desktop window keeps sharing active. Reopen ExtendX to stop it, or e
 ### 4. Turn on GNOME Helper (recommended)
 
 GNOME Helper is a small GNOME extension that comes with ExtendX. You don't download anything
-else. It does two things:
+else. It does three things:
 
 - **Keeps the pointer visible on your device.** GNOME 50 (Ubuntu 26.04) often stops telling
   ExtendX where the pointer is, so without the helper the pointer can freeze or disappear
   on your device.
 - **Puts your windows back.** Windows that were on your device go back to it, at the same place
   and size, when it reconnects.
+- **Lists your windows** so you can show just one of them on your device (**⚙ → Mode → One
+  window**).
 
 To turn it on:
 
@@ -135,7 +138,7 @@ When the row says "On", it's working. It appears in GNOME's **Extensions** app a
   <tr><th>Pair once</th><th>Adjust the display</th></tr>
   <tr>
     <td align="center"><img src="docs/screenshots/android-pin.png" width="250" alt="Six-digit pairing keypad on Android"></td>
-    <td><img src="docs/screenshots/android-menu.jpg" width="560" alt="Android resolution and frame-rate controls"></td>
+    <td><img src="docs/screenshots/android-menu.jpg" width="560" alt="The Android app's settings: mode, resolution, orientation, sound, frame rate and shortcut bar"></td>
   </tr>
   <tr><th colspan="2">Write and draw with a pen (Xournal++ on the extended display)</th></tr>
   <tr>
@@ -144,6 +147,10 @@ When the row says "On", it's working. It appears in GNOME's **Extensions** app a
   <tr><th colspan="2">Hold it upright: a tall screen for a terminal, docs or chat</th></tr>
   <tr>
     <td colspan="2" align="center"><img src="docs/screenshots/android-portrait-terminal.jpg" width="320" alt="Android tablet held upright showing a full-height terminal split into two panes on a portrait extended display"></td>
+  </tr>
+  <tr><th colspan="2">Show one window: pick it from previews of your open windows</th></tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/android-window-picker.jpg" width="640" alt="The Android app's window picker: previews of the computer's open windows, including Visual Studio Code, a browser on the ExtendX GitHub page, a terminal and the ExtendX desktop app"></td>
   </tr>
 </table>
 

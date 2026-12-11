@@ -378,7 +378,7 @@ class MainWindow(Adw.ApplicationWindow):
     def refresh_windows_ext(self):
         state = windows_ext_state()
         self.windows_row.set_subtitle({
-            "on": "On: windows move back to your device when it reconnects, and the pointer stays "
+            "on": "On: windows move back to your device when it reconnects, you can show one window on it, and the pointer stays "
                   "visible on it",
             "pending": "Almost done: log out and back in once to finish turning it on",
             "broken": "Not working with this version of GNOME. Update ExtendX.",
@@ -694,6 +694,8 @@ class ExtendXApp(Adw.Application):
             sub = f"{d.get('width')} × {d.get('height')}  ·  {d.get('fps')} Hz  ·  via {link}"
             if d.get("mode") == "mirror":
                 sub = f"Mirroring your screen  ·  {sub}"
+            elif d.get("mode") == "window":
+                sub = f"Showing one window  ·  {sub}"
             w.show_state(s, f"Connected to {d.get('name', 'device')}", sub, d.get("live", ""))
         elif s == "error":
             w.show_state(s, "Something Went Wrong", self.error or "")

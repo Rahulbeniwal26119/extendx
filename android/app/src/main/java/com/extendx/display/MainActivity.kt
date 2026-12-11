@@ -227,6 +227,9 @@ class MainActivity : Activity() {
                 "Hold the device upright for a tall screen, good for documents, code and chat. The " +
                     "display on the computer turns with it. To keep one shape, choose ⚙ › Orientation. " +
                     "When mirroring, the picture stays wide.",
+                "Show just one window here, like slides notes, a video call or a document: " +
+                    "⚙ › Mode › One window, then pick it. Touch and the pen work inside it. " +
+                    "Needs GNOME Helper on the computer.",
                 "Touch works like a touchscreen: tap to click, drag to move or scroll.",
                 "The bar on the screen's edge has Ctrl, Shift, Alt and Super, plus Undo, Redo and Esc. " +
                     "Tap Ctrl, Shift or Alt once and it applies to your next tap or pen stroke. " +

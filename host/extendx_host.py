@@ -22,6 +22,7 @@ import collections
 import fcntl
 import hashlib
 import hmac
+import concurrent.futures
 import json
 import os
 import secrets
@@ -64,6 +65,10 @@ FLAG_CONFIG = 2   # payload is JSON {"codec","width","height"}: stream size chan
 FLAG_CURSOR = 4   # payload: i32 x, i32 y, u8 visible (hotspot position in stream pixels)
 FLAG_SPRITE = 8   # payload: i32 hot_x, i32 hot_y, u32 w, u32 h, RGBA pixels
 FLAG_AUDIO = 16   # payload: the computer's sound, raw PCM s16le 48 kHz stereo (apps that asked)
+FLAG_WINDOWS = 32  # payload: JSON about one-window mode: {"windows": [{"title","app"}]} (the
+                   # list asked for), {"error": "helper"} (GNOME Helper is off), {"closed": true}
+                   # (the shown window closed; back to extending). The list has "gen":
+FLAG_THUMB = 64    # payload: u16 gen, u16 place in that list, a PNG picture of the window
 # Cursor packets bypass flow control and are not acked: they're tiny and must never wait
 # behind video.
 
@@ -89,7 +94,8 @@ def wait_for_monitor_teardowns(limit=5.0):
 ACK_TIMEOUT = 8.0  # seconds without a frame ack before the device counts as gone
 HEARTBEAT_TIMEOUT = 5.0  # seconds of silence from a heartbeat-sending device before it counts as gone
 MSG_TOUCH, MSG_KEYFRAME, MSG_ACK, MSG_RESIZE, MSG_FPS, MSG_BYE, MSG_PING = 1, 2, 3, 4, 5, 6, 7  # resize: x=w y=h; fps: x
-MSG_MODE = 8   # x: 0 = extend (own monitor), 1 = mirror an existing monitor
+MSG_MODE = 8   # x: 0 = extend (own monitor), 1 = mirror an existing monitor, 2 = one window
+               # (y = its place in the last window list sent)
 # Pen: MSG_PEN_AXES (action = tilt x, slot = tilt y, both signed degrees; x = pressure 0..1)
 # comes first, then MSG_PEN (action = PEN_*, slot = PEN_FLAG_* bits, x/y normalised 0..1).
 MSG_PEN, MSG_PEN_AXES = 9, 10
@@ -97,6 +103,7 @@ PEN_HOVER, PEN_DOWN, PEN_MOVE, PEN_UP, PEN_LEAVE = 0, 1, 2, 3, 4
 PEN_FLAG_ERASER, PEN_FLAG_BUTTON1, PEN_FLAG_BUTTON2 = 1, 2, 4
 MSG_KEY = 11   # action: 1 press / 0 release, x: X keysym (the device's shortcut bar)
 MSG_AUDIO = 12   # x: 1 = play the computer's sound on the device, 0 = on the computer
+MSG_WINDOWS = 13   # send the list of windows the device could show (FLAG_WINDOWS)
 # Frames sent but not yet acknowledged by the phone. Bounding this keeps latency low:
 # a slow link drops frames instead of piling them up in socket buffers (bufferbloat).
 MAX_INFLIGHT = 3
@@ -316,15 +323,17 @@ class VirtualMonitor:
     """One Mutter virtual monitor (+ optional remote-desktop session for input).
 
     With a connector ("" = the primary monitor) it records that existing monitor instead:
-    mirror mode. Nothing is added to the desktop then."""
+    mirror mode. With a window id it records just that window. Nothing is added to the
+    desktop then."""
 
     CURSOR_HIDDEN, CURSOR_EMBEDDED, CURSOR_METADATA = 0, 1, 2
 
-    def __init__(self, mutter: Mutter, want_input=True, cursor_mode=1, connector=None):
+    def __init__(self, mutter: Mutter, want_input=True, cursor_mode=1, connector=None, window_id=None):
         self.m = mutter
         self.want_input = want_input
         self.cursor_mode = cursor_mode
         self.connector = connector
+        self.window_id = window_id
         self.rd_path = self.sc_path = self.stream_path = None
         self.node_id = None
         self._sub = None
@@ -343,7 +352,14 @@ class VirtualMonitor:
 
         self.sc_path = self.m.call(SC_BUS, SC_PATH, SC_IFACE, "CreateSession",
                                    GLib.Variant("(a{sv})", (props,)), "(o)")[0]
-        if self.connector is not None:
+        if self.window_id is not None:
+            self.stream_path = self.m.call(
+                SC_BUS, self.sc_path, SC_SESSION, "RecordWindow",
+                GLib.Variant("(a{sv})", ({
+                    "window-id": GLib.Variant("t", self.window_id),
+                    "cursor-mode": GLib.Variant("u", self.cursor_mode),
+                },)), "(o)")[0]
+        elif self.connector is not None:
             self.stream_path = self.m.call(
                 SC_BUS, self.sc_path, SC_SESSION, "RecordMonitor",
                 GLib.Variant("(sa{sv})", (self.connector, {
@@ -375,8 +391,8 @@ class VirtualMonitor:
         self._started = True
 
         if not got.wait(timeout):
-            raise RuntimeError("GNOME did not start the screen stream" if self.connector is not None
-                               else "GNOME did not create the virtual monitor stream")
+            raise RuntimeError("GNOME did not create the virtual monitor stream" if self.virtual
+                               else "GNOME did not start the screen stream")
         return self.node_id
 
     def stop(self):
@@ -393,6 +409,11 @@ class VirtualMonitor:
                 self.m.call(SC_BUS, self.sc_path, SC_SESSION, "Stop")
         except GLib.Error:
             pass  # already gone
+
+    @property
+    def virtual(self):
+        """A monitor we added (not mirroring a monitor or showing one window)."""
+        return self.connector is None and self.window_id is None
 
     # --- input (stream-pixel coordinates)
     def _rd(self, method, sig, args):
@@ -546,6 +567,9 @@ def virtual_monitor_serials(mutter):
 
 
 WINDOWS_BUS, WINDOWS_PATH, WINDOWS_IFACE = "org.gnome.Shell", "/io/github/extendx/Windows", "io.github.extendx.Windows"
+
+
+_window_pictures = {}   # GNOME window id -> its last picture (PNG), for a quick window list
 
 
 def put_windows_back(mutter, before, timeout=5.0):
@@ -850,6 +874,9 @@ class ClientSession:
         self.stats = {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
         self.size = (0, 0)          # current stream size (what touches map to, unless mirroring)
         self.mirror = False         # recording an existing monitor instead of adding one
+        self.window_id = None       # ...or just this window (self.mirror is then True too)
+        self.window_ids = []        # GNOME ids of the window list last sent to the device
+        self.window_gen = 0         # ...and its number (pictures of older lists are dropped)
         self.rotate = False         # the app can be held upright: portrait sizes are meant
         self.audio_ok = False       # the app can play the computer's sound
         self.audio = None           # AudioForward while the sound plays on the device
@@ -1164,6 +1191,12 @@ class ClientSession:
     def _native_died(self):
         log("! capture helper exited")
         self.failed.set()
+        if self.window_id is not None and self.first_frame.is_set() and self.alive:
+            # The shown window closed (GNOME ends its stream): go back to extending.
+            log("  the shown window closed; extending the desktop again")
+            self._send_unacked(json.dumps({"closed": True}).encode(), FLAG_WINDOWS)
+            threading.Thread(target=self.set_mode, args=(False,), daemon=True).start()
+            return
         if self.first_frame.is_set() and self.alive:
             threading.Thread(target=self._rebuild, args=self.want_size, daemon=True).start()
 
@@ -1287,6 +1320,12 @@ class ClientSession:
                 old.get_bus().remove_signal_watch()
             self.enc_in.clear()
             self.need_key = True
+            if self.window_id is not None:
+                # GNOME sends a window's picture to a reader only when it starts or when the
+                # window changes, so a reader joining its stream later could wait forever.
+                # A window gets a fresh stream instead.
+                self._fresh_window_stream(w, h)
+                return
             built = self._build_pipeline(self.node, self.enc_name, w, h, self.capture)
             if built is None:
                 log("! could not rebuild pipeline")
@@ -1353,7 +1392,15 @@ class ClientSession:
                     elif typ == MSG_KEY:
                         self._key(int(x), action == 1)
                     elif typ == MSG_MODE:
-                        threading.Thread(target=self.set_mode, args=(x >= 0.5,), daemon=True).start()
+                        window = None
+                        if x >= 1.5:
+                            i = int(y)
+                            window = self.window_ids[i] if 0 <= i < len(self.window_ids) else None
+                            if window is None:
+                                continue
+                        threading.Thread(target=self.set_mode, args=(x >= 0.5, window), daemon=True).start()
+                    elif typ == MSG_WINDOWS:
+                        threading.Thread(target=self.send_window_list, daemon=True).start()
                     elif typ == MSG_AUDIO:
                         threading.Thread(target=self.set_audio, args=(x >= 0.5,), daemon=True).start()
                     elif typ == MSG_KEYFRAME:
@@ -1405,6 +1452,20 @@ class ClientSession:
         """Where the device's screen is on the desktop -> (monitor rect, desktop rect).
         Looked up again every 2 s: the person may rearrange monitors."""
         now = time.monotonic()
+        if self.window_id is not None:
+            # One window: its picture's place on the desktop. Windows move, so look often.
+            if self.pen_area and now - self.pen_area[2] < 0.5:
+                return self.pen_area[0], self.pen_area[1]
+            rect = self.m.call(WINDOWS_BUS, WINDOWS_PATH, WINDOWS_IFACE, "WindowRect",
+                               GLib.Variant("(t)", (self.window_id,)), "((iiii))")[0]
+            mons = monitor_layout(self.m)
+            if rect[2] <= 0 or rect[3] <= 0 or not mons:
+                return None
+            x0, y0 = min(a["x"] for a in mons), min(a["y"] for a in mons)
+            x1, y1 = max(a["x"] + a["w"] for a in mons), max(a["y"] + a["h"] for a in mons)
+            desk = (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+            self.pen_area = (tuple(rect), desk, now)
+            return self.pen_area[0], desk
         if self.pen_area and now - self.pen_area[2] < 2:
             return self.pen_area[0], self.pen_area[1]
         mons = monitor_layout(self.m)
@@ -1441,18 +1502,61 @@ class ClientSession:
         self.pen.update(action, flags, ax, ay, pressure, tx, ty)
 
     def mode_name(self):
-        return "mirror" if self.mirror else "extend"
+        return "window" if self.window_id is not None else "mirror" if self.mirror else "extend"
 
     def modes(self):
-        """What this session can switch between. Mirroring needs the native helper."""
-        return ["extend", "mirror"] if self.capture == "native" else ["extend"]
+        """What this session can switch between. Mirroring and one window need the native
+        helper; one window also needs GNOME Helper, which the device hears about when it asks
+        for the window list."""
+        return ["extend", "mirror", "window"] if self.capture == "native" else ["extend"]
+
+    def send_window_list(self):
+        """Send the device the windows it could show (GNOME Helper lists them)."""
+        try:
+            wins = self.m.call(WINDOWS_BUS, WINDOWS_PATH, WINDOWS_IFACE, "ListWindows",
+                               None, "(a(tss))")[0]
+        except GLib.Error:
+            self._send_unacked(json.dumps({"error": "helper"}).encode(), FLAG_WINDOWS)
+            return
+        self.window_ids = ids = [w[0] for w in wins]
+        self.window_gen = gen = (self.window_gen + 1) & 0xFFFF
+        self._send_unacked(json.dumps({"windows": [{"title": t, "app": a} for _, t, a in wins],
+                                       "gen": gen,
+                                       "shown": ids.index(self.window_id)
+                                       if self.window_id in ids else -1}).encode(),
+                           FLAG_WINDOWS)
+        # Then a small picture of each, so the right one is easy to spot: the ones we already
+        # have at once, then fresh ones, asked for all together (GNOME makes them in parallel).
+        for i, wid in enumerate(ids):
+            if wid in _window_pictures:
+                self._send_unacked(struct.pack(">HH", gen, i) + _window_pictures[wid], FLAG_THUMB)
+
+        def picture(i, wid):
+            if not self.alive or gen != self.window_gen:
+                return
+            try:
+                png = bytes(self.m.call(WINDOWS_BUS, WINDOWS_PATH, WINDOWS_IFACE, "Thumbnail",
+                                        GLib.Variant("(tu)", (wid, 400)), "(ay)")[0])
+            except GLib.Error:
+                return      # an older GNOME Helper: names only
+            if png and png != _window_pictures.get(wid):
+                _window_pictures[wid] = png
+                if self.alive and gen == self.window_gen:
+                    self._send_unacked(struct.pack(">HH", gen, i) + png, FLAG_THUMB)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            for i, wid in enumerate(ids):
+                pool.submit(picture, i, wid)
+        for wid in list(_window_pictures):   # forget closed windows
+            if wid not in ids:
+                _window_pictures.pop(wid, None)
 
     def _stop_monitor(self):
         mon, self.monitor = self.monitor, None
         if mon is None:
             return
         mon.stop()
-        if mon.connector is None:   # a virtual monitor was unplugged: GNOME reconfigures
+        if mon.virtual:   # a virtual monitor was unplugged: GNOME reconfigures
             with _monitor_gate:
                 _monitor_state["removed_at"] = time.monotonic()
 
@@ -1475,15 +1579,20 @@ class ClientSession:
                 log("  sound: back on this computer")
                 event("audio", on=False)
 
-    def set_mode(self, mirror):
-        """Switch between adding a monitor and mirroring one, keeping the connection."""
+    def set_mode(self, mirror, window_id=None):
+        """Switch between adding a monitor, mirroring one and showing one window, keeping
+        the connection."""
         with self.pipe_lock:
-            if not self.alive or self.node is None or mirror == self.mirror:
+            if window_id is not None:
+                mirror = True      # a window is shown like a mirrored monitor: fitted
+            if not self.alive or self.node is None or (mirror, window_id) == (self.mirror, self.window_id):
                 return
             if mirror and "mirror" not in self.modes():
                 log("! mirroring needs the native capture helper")
                 return
-            log(f"  switching to {'mirror' if mirror else 'extend'} mode")
+            log(f"  switching to {'one window' if window_id is not None else 'mirror' if mirror else 'extend'} mode")
+            self.window_id = window_id
+            self.pen_area = None
             self._release_keys()
             old, self.pipeline = self.pipeline, None
             if old is not None:
@@ -1493,8 +1602,11 @@ class ClientSession:
             self.mirror = mirror
             cursor_mode = 2 if self.capture == "native" else 1
             w, h = self.want_size
-            if mirror:   # the picture is fitted into this box: a portrait one would shrink it
+            if mirror and window_id is None:   # a wide screen fitted into a portrait box shrinks
                 w, h = max(w, h), min(w, h)
+            if window_id is not None:
+                self._fresh_window_stream(w, h)
+                return
             try:
                 codec = self._start_stream(w, h, [self.enc_name], [self.capture], cursor_mode)
             except (GLib.Error, RuntimeError) as e:
@@ -1503,6 +1615,28 @@ class ClientSession:
             if codec is None:
                 event("error", message="Could not switch display mode")
                 self.close()
+
+    def _fresh_window_stream(self, w, h):
+        """(Re)start showing self.window_id fitted into w x h, on a new GNOME stream. If the
+        window is gone, tell the device and extend the desktop instead. Call with pipe_lock."""
+        try:
+            codec = self._start_stream(w, h, [self.enc_name], [self.capture], 2)
+        except (GLib.Error, RuntimeError) as e:
+            log("! could not show the window:", e)
+            codec = None
+        if codec is not None:
+            return
+        log("  the window is gone; extending the desktop again")
+        self._send_unacked(json.dumps({"closed": True}).encode(), FLAG_WINDOWS)
+        self.window_id, self.mirror, self.pen_area = None, False, None
+        try:
+            codec = self._start_stream(w, h, [self.enc_name], [self.capture], 2)
+        except (GLib.Error, RuntimeError) as e:
+            log("! mode switch failed:", e)
+            codec = None
+        if codec is None:
+            event("error", message="Could not switch display mode")
+            self.close()
 
     def _start_stream(self, w, h, encoders, captures, cursor_mode):
         """Create the virtual monitor and the first working capture+encoder. -> codec/None"""
@@ -1513,9 +1647,12 @@ class ClientSession:
         self.gnome_pointer = False
         before = set(virtual_monitor_serials(self.m)) if not self.mirror else None
         self.monitor = VirtualMonitor(self.m, want_input=not self.args.no_input, cursor_mode=cursor_mode,
-                                      connector=self.args.mirror_monitor if self.mirror else None)
+                                      connector=self.args.mirror_monitor if self.mirror else None,
+                                      window_id=self.window_id)
         node = self.monitor.start()
-        if self.mirror:
+        if self.window_id is not None:
+            log(f"  showing one window (pipewire node {node})")
+        elif self.mirror:
             log(f"  mirroring {self.args.mirror_monitor or 'the primary monitor'} (pipewire node {node})")
         else:
             log(f"  virtual monitor ready (pipewire node {node}) — see Settings › Displays")

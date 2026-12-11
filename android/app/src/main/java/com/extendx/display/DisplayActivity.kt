@@ -174,7 +174,10 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         placeShortcutBar()
     }
 
-    override fun onChangeApplied() = runOnUiThread { status.visibility = View.GONE }
+    override fun onChangeApplied() = runOnUiThread {
+        status.visibility = View.GONE
+        syncOrientation()   // one window: fit it to how the device is held now
+    }
 
     private val hideStatus = Runnable { status.visibility = View.GONE }
 
@@ -364,10 +367,23 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
 
     /** Portrait/landscape last asked of the computer and not yet applied (no repeat asks). */
     private var askedUpright: Boolean? = null
+    /** One window: the shape last asked for the box it is fitted into. */
+    private var windowBoxUpright: Boolean? = null
 
-    /** Extending: make the computer's monitor the same shape as this screen (after a turn). */
+    /** Extending: make the computer's monitor the same shape as this screen (after a turn).
+     *  One window: fit the window into this screen's shape. */
     private fun syncOrientation() {
         val c = client ?: return
+        if (c.windowShown) {
+            val upright = isUpright()
+            if (windowBoxUpright != upright) {
+                windowBoxUpright = upright
+                val (w, h) = wantedSize(false)
+                c.requestResize(w, h)
+            }
+            return
+        }
+        windowBoxUpright = null
         if (!c.canRotate || c.mirroring || c.streamW <= 0) return
         val upright = isUpright()
         if ((c.streamH > c.streamW) == upright) {
@@ -393,7 +409,12 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         val c = client ?: return
         val fpsOn = prefs.getBoolean(PREF_SHOW_FPS, true)
         val actions = mutableListOf<Pair<String, () -> Unit>>()
-        actions += "Mode:  ${if (c.mirroring) "Mirror screen" else "Extend display"}  ›" to { showModeMenu() }
+        val modeName = when {
+            c.windowShown -> "One window"
+            c.mirroring -> "Mirror screen"
+            else -> "Extend display"
+        }
+        actions += "Mode:  $modeName  ›" to { showModeMenu() }
         actions += "Resolution:  ${c.streamW} × ${c.streamH}  ›" to { showResolutionMenu() }
         actions += "Orientation:  ${orientationLabel(orientation())}  ›" to { showOrientationMenu() }
         actions += "Sound:  ${if (c.soundHere) "This device" else "Computer"}  ›" to { showSoundMenu() }
@@ -417,11 +438,25 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         val c = client ?: return
         val labels = arrayOf(
             (if (!c.mirroring) "✓  " else "     ") + "Extend display   (a separate screen)",
-            (if (c.mirroring) "✓  " else "     ") + "Mirror screen   (same picture as the computer)",
+            (if (c.mirroring && !c.windowShown) "✓  " else "     ") + "Mirror screen   (same picture as the computer)",
+            (if (c.windowShown) "✓  " else "     ") + "One window   (pick a window to show here)",
         )
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Display mode")
             .setItems(labels) { _, which ->
+                if (which == 2) {
+                    if (!c.canWindow) {
+                        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                            .setTitle("One window isn't available yet")
+                            .setMessage("The ExtendX running on the computer can't show a single window. " +
+                                "Update it, or quit and reopen it if you just updated.")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    } else {
+                        c.requestWindows()   // the list arrives in onWindows
+                    }
+                    return@setItems
+                }
                 val mirror = which == 1
                 prefs.edit().putBoolean(PREF_MIRROR, mirror).apply()
                 if (mirror && !c.canMirror) {
@@ -433,13 +468,118 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
                             "mirror from then on.")
                         .setPositiveButton("OK", null)
                         .show()
-                } else if (mirror != c.mirroring) {
+                } else if (mirror != c.mirroring || c.windowShown) {
                     releaseAllModifiers()      // the computer lets go of held keys when switching
                     c.requestMode(mirror)
                     showSwitching(if (mirror) "Switching to mirroring…" else "Switching to extended display…")
                 }
             }
             .show()
+    }
+
+    // --- one window: pick which of the computer's windows to show here
+    /** The open picker: which list it shows, and the picture slot of each window. */
+    private var pickerGen = -1
+    private var pickerDialog: AlertDialog? = null
+    private val pickerImages = mutableMapOf<Int, android.widget.ImageView>()
+
+    override fun onWindows(windows: List<Pair<String, String>>?, shown: Int, gen: Int) = runOnUiThread {
+        if (isFinishing) return@runOnUiThread
+        val c = client ?: return@runOnUiThread
+        pickerDialog?.dismiss()
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        if (windows == null) {
+            dialog.setTitle("Turn on GNOME Helper first")
+                .setMessage("To show one window here, the computer needs GNOME Helper. On the computer, " +
+                    "open ExtendX and click Turn On next to \"GNOME Helper\", then log out and back in once.")
+                .setPositiveButton("OK", null).show()
+            return@runOnUiThread
+        }
+        if (windows.isEmpty()) {
+            dialog.setTitle("No windows open")
+                .setMessage("Open the window you want on the computer, then try again.")
+                .setPositiveButton("OK", null).show()
+            return@runOnUiThread
+        }
+        // A grid of window pictures with their names; pictures arrive a moment after the list.
+        pickerGen = gen
+        pickerImages.clear()
+        val columns = if (resources.displayMetrics.widthPixels > resources.displayMetrics.heightPixels) 3 else 2
+        val grid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(8))
+        }
+        var row: LinearLayout? = null
+        windows.forEachIndexed { i, (title, app) ->
+            if (i % columns == 0) {
+                row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                grid.addView(row)
+            }
+            row!!.addView(windowTile(i, title, app, i == shown) {
+                pickerDialog?.dismiss()
+                releaseAllModifiers()      // the computer lets go of held keys when switching
+                // The computer fits the window into the shape it last used: our screen's when
+                // extending, wide when mirroring. Only ask again if we're held differently.
+                windowBoxUpright = !c.mirroring && c.streamH > c.streamW
+                c.requestWindow(i)
+                showSwitching("Showing the window…")
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        val last = row
+        if (last != null) repeat((columns - windows.size % columns) % columns) {   // keep tiles even
+            last.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        }
+        pickerDialog = dialog.setTitle("Show which window?")
+            .setView(android.widget.ScrollView(this).apply { addView(grid) })
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener { pickerGen = -1; pickerImages.clear() }
+            .show()
+    }
+
+    private fun windowTile(index: Int, title: String, app: String, shown: Boolean, onPick: () -> Unit) =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            isClickable = true
+            isFocusable = true
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(if (shown) 0x33FFFFFF else 0x00000000)
+            }
+            setOnClickListener { onPick() }
+            val image = android.widget.ImageView(this@DisplayActivity).apply {
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(6).toFloat()
+                    setColor(0xFF2A2A2A.toInt())
+                }
+            }
+            pickerImages[index] = image
+            addView(image, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(120)))
+            addView(TextView(this@DisplayActivity).apply {
+                text = (if (shown) "✓ " else "") + title.ifBlank { app.ifBlank { "Untitled window" } }
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(6), 0, 0)
+            })
+            if (app.isNotBlank() && !title.contains(app, ignoreCase = true)) addView(TextView(this@DisplayActivity).apply {
+                text = app
+                setTextColor(0xFFAAAAAA.toInt())
+                textSize = 12f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+        }
+
+    override fun onWindowPicture(gen: Int, index: Int, bitmap: android.graphics.Bitmap) = runOnUiThread {
+        if (gen == pickerGen) pickerImages[index]?.setImageBitmap(bitmap)
+    }
+
+    override fun onWindowClosed() = runOnUiThread {
+        windowBoxUpright = null
+        Toast.makeText(this, "The window closed. This is a separate screen again.", Toast.LENGTH_LONG).show()
     }
 
     // --- frame rate

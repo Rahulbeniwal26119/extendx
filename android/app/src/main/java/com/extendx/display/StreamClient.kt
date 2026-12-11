@@ -35,9 +35,10 @@ import kotlin.concurrent.thread
  *   <- {"codec","width","height","mode","modes","pen"} + "\n"   (or {"error"})
  *   <- frames: u32 length, u8 flags (1 = keyframe, 2 = config JSON {codec,width,height}), u64 pts_us, payload
  *   -> input:  u8 type (1 touch, 2 keyframe request, 3 frame ack, 4 resize w=x h=y, 5 fps, 6 bye, 7 ping,
- *              8 mode x=0 extend / x=1 mirror, 9 pen (action, flags, x, y),
+ *              8 mode x=0 extend / x=1 mirror / x=2 one window (y = its place in the list),
+ *              9 pen (action, flags, x, y),
  *              10 pen axes (action = tilt x, slot = tilt y in degrees, x = pressure); 10 precedes 9,
- *              11 key (action 1 press / 0 release, x = X keysym)),
+ *              11 key (action 1 press / 0 release, x = X keysym)), 12 sound, 13 window list,
  *              u8 action, u8 slot, f32 x, f32 y
  *      Every received frame is acked; the host keeps at most a few frames in flight,
  *      so a slow link drops frames instead of building up seconds of lag.
@@ -87,6 +88,14 @@ class StreamClient(
         /** First connection to this computer: ask for the PIN it shows, then submitPin(). */
         fun onPinRequired(hostName: String, triesLeft: Int, wrong: Boolean) {}
         fun onPaired(hostName: String) {}
+        /** The computer's open windows (title, app), most recent first; [shown] is the one on
+         *  this screen now, or -1. Null: the computer can't list them (GNOME Helper is off).
+         *  Pictures of them follow in onWindowPicture with the same [gen]. */
+        fun onWindows(windows: List<Pair<String, String>>?, shown: Int, gen: Int) {}
+        /** A picture of window [index] of list [gen] (called on the network thread). */
+        fun onWindowPicture(gen: Int, index: Int, bitmap: android.graphics.Bitmap) {}
+        /** The window shown here closed; the computer is extending its desktop again. */
+        fun onWindowClosed() {}
     }
 
     @Volatile private var running = true
@@ -116,6 +125,11 @@ class StreamClient(
         private set
     /** The computer can switch between extending and mirroring (newer hosts only). */
     @Volatile var canMirror = false
+    /** The computer can show one of its windows here (newer hosts only). */
+    @Volatile var canWindow = false
+    /** Showing one of the computer's windows (then [mirroring] is true too). */
+    @Volatile var windowShown = false
+        private set
     /** The computer makes a portrait monitor when we ask for an upright size. */
     @Volatile var canRotate = false
     /** The computer can send its sound here. */
@@ -196,8 +210,20 @@ class StreamClient(
 
     fun requestMode(mirror: Boolean) {
         mirroring = mirror
+        windowShown = false
         changeRequestedAt = android.os.SystemClock.elapsedRealtime()
         send(8, 0, 0, if (mirror) 1f else 0f, 0f)
+    }
+
+    /** Ask for the computer's open windows; the answer comes to Listener.onWindows. */
+    fun requestWindows() = send(13, 0, 0, 0f, 0f)
+
+    /** Show the window at this place in the list last given to Listener.onWindows. */
+    fun requestWindow(index: Int) {
+        mirroring = true
+        windowShown = true
+        changeRequestedAt = android.os.SystemClock.elapsedRealtime()
+        send(8, 0, 0, 2f, index.toFloat())
     }
 
     private fun send(type: Int, action: Int, slot: Int, x: Float, y: Float) {
@@ -275,9 +301,10 @@ class StreamClient(
             canAudio = header.optBoolean("audio", false)
             keysEnabled = header.optBoolean("keys", false)
             penEnabled = header.optBoolean("pen", false)
-            canMirror = header.optJSONArray("modes")?.let { m ->
-                (0 until m.length()).any { m.optString(it) == "mirror" }
-            } ?: false
+            val modes = header.optJSONArray("modes")?.let { m -> (0 until m.length()).map { m.optString(it) } }
+                ?: emptyList()
+            canMirror = "mirror" in modes
+            canWindow = "window" in modes
             mime = if (header.getString("codec") == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8
             else MediaFormat.MIMETYPE_VIDEO_AVC
             startDecoder(header.getInt("width"), header.getInt("height"))
@@ -302,6 +329,36 @@ class StreamClient(
                 // The computer's sound: never acked, never waits behind video.
                 if ((flags and FLAG_AUDIO) != 0) {
                     if (soundHere) (player ?: AudioPlayer().also { player = it }).write(frame, 0, len)
+                    continue
+                }
+                // One-window mode: the window list, or news that the shown window closed.
+                if ((flags and FLAG_WINDOWS) != 0) {
+                    val msg = JSONObject(String(frame, 0, len, Charsets.UTF_8))
+                    when {
+                        msg.optBoolean("closed") -> {
+                            windowShown = false
+                            mirroring = false
+                            listener.onWindowClosed()
+                        }
+                        msg.has("windows") -> {
+                            val arr = msg.getJSONArray("windows")
+                            listener.onWindows((0 until arr.length()).map {
+                                val w = arr.getJSONObject(it)
+                                w.optString("title") to w.optString("app")
+                            }, msg.optInt("shown", -1), msg.optInt("gen", 0))
+                        }
+                        else -> listener.onWindows(null, -1, 0)
+                    }
+                    continue
+                }
+                if ((flags and FLAG_THUMB) != 0) {
+                    if (len > 4) {
+                        val b = ByteBuffer.wrap(frame, 0, len)
+                        val gen = b.short.toInt() and 0xFFFF
+                        val index = b.short.toInt() and 0xFFFF
+                        android.graphics.BitmapFactory.decodeByteArray(frame, 4, len - 4)
+                            ?.let { listener.onWindowPicture(gen, index, it) }
+                    }
                     continue
                 }
                 // Cursor packets: tiny, never acked, never wait behind video.
@@ -663,5 +720,7 @@ class StreamClient(
         private const val FLAG_CURSOR = 4
         private const val FLAG_SPRITE = 8
         private const val FLAG_AUDIO = 16
+        private const val FLAG_WINDOWS = 32
+        private const val FLAG_THUMB = 64
     }
 }

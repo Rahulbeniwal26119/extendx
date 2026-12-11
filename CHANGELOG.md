@@ -8,10 +8,19 @@
   **⚙ → Sound → This device**. While it's on, an "ExtendX" speaker is the computer's output;
   your usual speaker comes back when you switch back or disconnect. Works when extending and
   mirroring. Update both apps.
+- **Show one window.** Put just one of the computer's windows on your device, like
+  presenter notes, a video call or a document. It stays where it is on the computer; your
+  device shows it fitted to its screen, and touch and the pen work inside it. Tap
+  **⚙ → Mode → One window** and pick it from previews of your open windows. When that window closes, your device
+  becomes a separate screen again. Needs GNOME Helper. Update both apps.
+
+  <img src="https://raw.githubusercontent.com/Rahulbeniwal26119/extendx/main/docs/screenshots/android-window-picker.jpg" width="560" alt="The window picker on an Android tablet: previews of the computer's open windows">
+
 - **GNOME Helper**, a small GNOME extension that comes with ExtendX. It keeps the pointer
   visible on your device (needed on GNOME 50 / Ubuntu 26.04), and moves windows that were on
   your device back to it when it reconnects, at the same place and size (maximized windows
-  stay maximized). Only windows that are still open are moved. To turn it on: in the
+  stay maximized), and lists your windows for **One window**. Only windows that are still
+  open are moved. To turn it on: in the
   computer's ExtendX window, click **Turn On** next to **GNOME Helper**, then log out and back
   in once. GNOME's Extensions app lists it as **ExtendX GNOME Helper**.
 

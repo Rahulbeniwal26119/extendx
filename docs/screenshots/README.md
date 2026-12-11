@@ -26,11 +26,13 @@ in a decorative frame.
 
 ![Extended display](android-display.jpg)
 
-![Resolution and frame-rate controls](android-menu.jpg)
+![Settings menu: mode, resolution, orientation, sound, frame rate and shortcut bar](android-menu.jpg)
 
 ![Handwriting with pen pressure in Xournal++](android-pen-xournalpp.jpg)
 
 <img src="android-portrait-terminal.jpg" width="320" alt="Portrait extended display showing a full-height terminal split into two panes">
+
+![Window picker with previews of the computer's open windows](android-window-picker.jpg)
 
 `android-pen-xournalpp.jpg` is a live capture from a Lenovo Tab (TB373FU) connected over USB,
 with handwriting drawn by stylus in Xournal++ on the extended display. Its FPS overlay shows
@@ -40,9 +42,14 @@ real values from that session. It was scaled to 1600 × 1000.
 computer's display turned portrait (1840 × 2944 on the tablet) with a terminal split into two
 panes. It was scaled to 800 × 1280.
 
+`android-window-picker.jpg` is a live capture of the same tablet's window picker
+(**⚙ → Mode → One window**), with previews made by GNOME Helper. It was cropped to the
+picker and scaled to 1000 pixels wide.
+
 ## Image credits and licenses
 
-The wallpaper visible in `android-display.jpg`, `android-menu.jpg`, and `hero.png` is
+The wallpaper visible in `android-display.jpg`, `android-menu.jpg`, `android-window-picker.jpg`
+(at its edges) and `hero.png` is
 **Big Dipper**, by **Hajime Mizuno (mizuno-as)**, from Ubuntu's `ubuntu-wallpapers` collection
 (`mizuno-as-Big_Dipper.jpg`). It is listed under **CC BY-SA 4.0** in the installed
 `ubuntu-wallpapers-resolute` package's `/usr/share/doc/ubuntu-wallpapers-resolute/copyright`.

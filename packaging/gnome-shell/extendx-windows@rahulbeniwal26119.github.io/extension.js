@@ -10,6 +10,11 @@
 //
 // Only windows still open are moved; nothing is kept across logins.
 //
+// 3. One window. ExtendX can show a single window on the device; GNOME's screen-cast
+// needs that window's id, and only GNOME Shell can list windows, so we do (ListWindows),
+// with a small picture of each (Thumbnail) so the right one is easy to spot.
+// While it is shown, WindowRect says where it is, so the pen lands in the right place.
+//
 // 2. Keep the pointer visible. ExtendX's picture comes from GNOME's screen-cast stream,
 // which also says where the pointer is; GNOME 50 often stops sending that for a virtual
 // monitor (after the pointer has left and come back, or over a still screen), so the device
@@ -17,11 +22,15 @@
 // (Pointer signal, ~125 a second), and once more as it leaves. The stream still supplies
 // the pointer's picture.
 
+import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+Gio._promisify(Shell.Screenshot, 'composite_to_stream');
 
 const PATH = '/io/github/extendx/Windows';
 const IFACE = `
@@ -29,6 +38,18 @@ const IFACE = `
   <interface name="io.github.extendx.Windows">
     <method name="Track">
       <arg type="s" direction="in" name="connector"/>
+    </method>
+    <method name="ListWindows">
+      <arg type="a(tss)" direction="out" name="windows"/>
+    </method>
+    <method name="Thumbnail">
+      <arg type="t" direction="in" name="id"/>
+      <arg type="u" direction="in" name="max_width"/>
+      <arg type="ay" direction="out" name="png"/>
+    </method>
+    <method name="WindowRect">
+      <arg type="t" direction="in" name="id"/>
+      <arg type="(iiii)" direction="out" name="rect"/>
     </method>
     <signal name="Pointer">
       <arg type="i" name="x"/>
@@ -91,7 +112,7 @@ export default class PutWindowsBack extends Extension {
     }
 
     get Version() {
-        return 2;   // 2: Pointer signal
+        return 3;   // 2: Pointer signal; 3: ListWindows, Thumbnail, WindowRect
     }
 
     /** D-Bus: the device's display is (now) this connector. Put its windows back. */
@@ -116,6 +137,49 @@ export default class PutWindowsBack extends Extension {
             }
             return GLib.SOURCE_CONTINUE;
         });
+    }
+
+    /** D-Bus: the windows someone could pick, most recently used first: (id, title, app). */
+    ListWindows() {
+        const tracker = Shell.WindowTracker.get_default();
+        return global.display.get_tab_list(Meta.TabList.NORMAL_ALL, null)
+            .filter(w => w.get_window_type() === Meta.WindowType.NORMAL && !w.is_skip_taskbar())
+            .map(w => [w.get_id(), w.get_title() ?? '', tracker.get_window_app(w)?.get_name() ?? '']);
+    }
+
+    /** D-Bus: a small PNG of a window as it looks now (empty if it can't be drawn, e.g.
+     *  minimized). Made the way GNOME's own screenshot tool captures a window. */
+    async ThumbnailAsync([id, maxWidth], invocation) {
+        let png = new Uint8Array(0);
+        try {
+            const w = global.display.list_all_windows().find(x => x.get_id() === id);
+            const actor = w && !w.minimized ? w.get_compositor_private() : null;
+            const texture = actor?.paint_to_content(null)?.get_texture();
+            if (texture) {
+                const stream = Gio.MemoryOutputStream.new_resizable();
+                const full = await Shell.Screenshot.composite_to_stream(
+                    texture, 0, 0, -1, -1, 1, null, 0, 0, 1, stream);
+                stream.close(null);
+                const s = Math.min(1, maxWidth / full.get_width(), (maxWidth * 0.75) / full.get_height());
+                const small = full.scale_simple(Math.max(1, Math.round(full.get_width() * s)),
+                    Math.max(1, Math.round(full.get_height() * s)), GdkPixbuf.InterpType.BILINEAR);
+                const [ok, bytes] = small.save_to_bufferv('png', [], []);
+                if (ok)
+                    png = bytes;
+            }
+        } catch (e) {
+            console.debug(`ExtendX: no picture of window ${id}: ${e}`);
+        }
+        invocation.return_value(new GLib.Variant('(ay)', [png]));
+    }
+
+    /** D-Bus: where a window's picture is on the desktop (what its stream shows), or zeros. */
+    WindowRect(id) {
+        const w = global.display.list_all_windows().find(x => x.get_id() === id);
+        if (!w)
+            return [0, 0, 0, 0];
+        const r = w.get_buffer_rect();
+        return [r.x, r.y, r.width, r.height];
     }
 
     /** The monitor at our connector right now: {index, serial}, or null. */
