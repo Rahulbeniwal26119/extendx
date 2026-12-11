@@ -809,7 +809,8 @@ class NativePipeline:
                     pts = struct.unpack_from("<Q", data, 1)[0]
                     self.s._deliver(bool(data[0] & 1), pts, data[9:], self.size)
                 elif typ == 2:
-                    self.s._send_cursor(*struct.unpack("<iiB", data))
+                    if not self.s.gnome_pointer:   # the GNOME helper knows better
+                        self.s._send_cursor(*struct.unpack("<iiB", data))
                 elif typ == 3:
                     self.s._send_sprite(*struct.unpack_from("<iiII", data), data[16:])
                 elif typ == 4:
@@ -872,6 +873,7 @@ class ClientSession:
         self.header_sent = False
         self.last_sprite = None     # sent again right after the header
         self.last_cursor = None
+        self.gnome_pointer = False  # the GNOME helper extension reports the pointer
         self.awaiting_first = False   # set after a (re)build until its first frame arrives
         self.last_sample = time.monotonic()
         self.last_rx = time.monotonic()
@@ -1177,6 +1179,17 @@ class ClientSession:
     def _send_cursor(self, x, y, visible):
         self.last_cursor = (x, y, visible)
         self._send_unacked(struct.pack(">iiB", x, y, visible), FLAG_CURSOR)
+
+    def pointer_from_gnome(self, x, y, mon_w, mon_h, visible):
+        """The GNOME helper extension's report of the pointer on our monitor, in desktop
+        pixels. GNOME 50 often stops sending pointer moves in the stream, so once the helper
+        reports, it alone says where the device draws the pointer (the stream still brings
+        the pointer's picture)."""
+        w, h = self.size
+        if self.mirror or not isinstance(self.pipeline, NativePipeline) or min(w, h, mon_w, mon_h) <= 0:
+            return
+        self.gnome_pointer = True
+        self._send_cursor(round(x * w / mon_w), round(y * h / mon_h), 1 if visible else 0)
 
     def _send_sprite(self, hx, hy, w, h, rgba):
         self.last_sprite = struct.pack(">iiII", hx, hy, w, h) + rgba
@@ -1497,6 +1510,7 @@ class ClientSession:
             self._stop_monitor()
         wait_for_monitor_teardowns()
         self.src_size = None
+        self.gnome_pointer = False
         before = set(virtual_monitor_serials(self.m)) if not self.mirror else None
         self.monitor = VirtualMonitor(self.m, want_input=not self.args.no_input, cursor_mode=cursor_mode,
                                       connector=self.args.mirror_monitor if self.mirror else None)
@@ -1946,6 +1960,14 @@ def main():
             current["s"] = sess
 
     threading.Thread(target=accept_loop, daemon=True).start()
+
+    def on_pointer(_conn, _sender, _path, _iface, _signal, params):
+        sess = current["s"]
+        if sess is not None and sess.alive:
+            sess.pointer_from_gnome(*params.unpack())
+
+    mutter.bus.signal_subscribe("org.gnome.Shell", WINDOWS_IFACE, "Pointer", WINDOWS_PATH, None,
+                                Gio.DBusSignalFlags.NONE, on_pointer)
     usb = UsbWatcher(args.port, stop, allow_any=args.usb_any) if not args.no_usb else None
     if usb is not None:
         threading.Thread(target=usb.run, daemon=True).start()

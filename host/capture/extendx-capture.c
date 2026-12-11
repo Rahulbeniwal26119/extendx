@@ -177,6 +177,19 @@ static void handle_cursor(struct app *app, struct spa_meta_cursor *mc) {
                     }
                 }
             }
+            /* GNOME 50 sometimes sends a fully transparent image right after the pointer
+             * crosses onto this monitor (it has lost track of the real cursor), and keeps it
+             * until the cursor's shape next changes: the pointer would be invisible. Keep the
+             * last real image instead. (An app hiding its pointer then shows the arrow, as
+             * many remote desktops do; an invisible pointer is far worse.) */
+            int any_visible = 0;
+            for (size_t i = 3; i < n; i += 4)
+                if (rgba[i] > 16) { any_visible = 1; break; }
+            if (!any_visible) {
+                free(rgba);
+                emit_cursor(app, mc->position.x, mc->position.y, 1);
+                return;
+            }
             int32_t hx = mc->hotspot.x, hy = mc->hotspot.y;
             if (app->mirror && app->width > 0 && app->out_w < app->width) {
                 /* The picture is scaled down: scale the cursor image the same way. */

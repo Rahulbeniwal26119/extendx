@@ -60,7 +60,17 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         }
 
         requestHighRefreshMode()
-        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        // The video is a SurfaceView under this window. Android then shows only the parts of the
+        // window it saw something drawn on, and works those out again only on a layout pass.
+        // The pointer moves without one, so it vanished or was cut in half away from its old
+        // spot. Reporting no see-through parts makes Android always show the whole window (it is
+        // clear over the video anyway), so the pointer shows wherever it is drawn.
+        root = object : FrameLayout(this) {
+            override fun gatherTransparentRegion(region: android.graphics.Region?): Boolean {
+                region?.setEmpty()
+                return false
+            }
+        }.apply { setBackgroundColor(Color.BLACK) }
         surfaceView = SurfaceView(this)
         surfaceView.holder.addCallback(this)
         surfaceView.setOnTouchListener { v, e -> onSurfaceTouch(v, e); true }

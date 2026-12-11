@@ -41,7 +41,7 @@ picture on both screens? Switch to **mirror** mode at any time.
 | Pen with pressure | A stylus draws with pressure and tilt, hovers, and uses its buttons and eraser; resting your palm is ignored. Tested with Xournal++. The `.deb` sets this up; from source, click **Enable…** next to **Pen Pressure** once. |
 | Adjustable picture | Change resolution and frame rate from the Android app, within your device's supported settings. |
 | Sound on the device | Hear the computer's sound on your phone or tablet: **⚙ → Sound → This device**. While it's on, ExtendX is the computer's speaker; your usual speaker comes back when you switch back or disconnect. Works when extending and mirroring. |
-| Windows go back | Turn on **Put Windows Back** in the computer's ExtendX window, and windows that were on your device return to it when it reconnects, at the same place and size. It adds a small GNOME extension; log out and back in once after turning it on. |
+| GNOME Helper | Turn on **GNOME Helper** in the computer's ExtendX window: windows that were on your device return to it when it reconnects, at the same place and size, and the pointer stays visible on it. It adds a small GNOME extension; log out and back in once after turning it on. |
 | Portrait or landscape | Hold the device upright for a tall display, good for documents, code and chat. It turns automatically; to keep one shape, choose **⚙ → Orientation**. |
 | Local and open source | No account, cloud service, or internet connection required. GPL-3.0-or-later. |
 

@@ -339,8 +339,9 @@ class MainWindow(Adw.ApplicationWindow):
         group.add(self.pen_row)
         self.refresh_pen()
 
-        # Windows that were on the device go back to it when it reconnects (GNOME extension).
-        self.windows_row = Adw.ActionRow(title="Put Windows Back")
+        # GNOME extension: windows go back to the device when it reconnects, and the pointer
+        # stays visible on it (GNOME 50 loses it after it crosses screens).
+        self.windows_row = Adw.ActionRow(title="GNOME Helper")
         self.windows_btn = Gtk.Button(label="Turn On", valign=Gtk.Align.CENTER)
         self.windows_btn.add_css_class("suggested-action")
         self.windows_btn.connect("clicked", lambda *_: app.enable_windows_ext())
@@ -377,11 +378,12 @@ class MainWindow(Adw.ApplicationWindow):
     def refresh_windows_ext(self):
         state = windows_ext_state()
         self.windows_row.set_subtitle({
-            "on": "On: when your device reconnects, the windows that were on it move back",
+            "on": "On: windows move back to your device when it reconnects, and the pointer stays "
+                  "visible on it",
             "pending": "Almost done: log out and back in once to finish turning it on",
             "broken": "Not working with this version of GNOME. Update ExtendX.",
-            "off": "Off: when your device reconnects, its windows stay on this screen. "
-                   "Turning it on adds a small GNOME extension.",
+            "off": "Recommended. Puts windows back on your device when it reconnects, and keeps "
+                   "the pointer visible on it. Adds a small GNOME extension.",
         }[state])
         self.windows_btn.set_visible(state == "off")
 
@@ -861,8 +863,8 @@ class ExtendXApp(Adw.Application):
         except GLib.Error:
             pass
         self.win.refresh_windows_ext()
-        self.win.toast("Put Windows Back is on" if windows_ext_state() == "on" else
-                       "Log out and back in once to finish turning on Put Windows Back")
+        self.win.toast("GNOME Helper is on" if windows_ext_state() == "on" else
+                       "Log out and back in once to finish turning on GNOME Helper")
 
     def open_display_settings(self):
         for cmd in (["gnome-control-center", "display"], ["gnome-control-center", "displays"]):

@@ -8,10 +8,20 @@
   **⚙ → Sound → This device**. While it's on, an "ExtendX" speaker is the computer's output;
   your usual speaker comes back when you switch back or disconnect. Works when extending and
   mirroring. Update both apps.
-- **Put Windows Back.** Windows that were on your device move back to it when it
-  reconnects, at the same place and size (maximized windows stay maximized). Turn it on in
-  the computer's ExtendX window; it adds a small GNOME extension, so log out and back in
-  once afterwards. Only windows that are still open are moved.
+- **GNOME Helper.** Windows that were on your device move back to it when it reconnects,
+  at the same place and size (maximized windows stay maximized). Turn it on in the
+  computer's ExtendX window; it adds a small GNOME extension, so log out and back in once
+  afterwards. Only windows that are still open are moved.
+
+### Fixed
+
+- **The pointer could vanish on your device, or show only in part.** Two causes, both
+  fixed:
+  - The app drew the pointer where Android wasn't showing its window, so it disappeared
+    away from where it last stopped. Update the Android app.
+  - GNOME 50 (e.g. Ubuntu 26.04) often stops telling ExtendX where the pointer is on the
+    device. With GNOME Helper on, ExtendX gets the position straight from GNOME instead.
+    ExtendX also keeps the last real pointer picture when GNOME sends a blank one.
 
 ## 0.3.0
 

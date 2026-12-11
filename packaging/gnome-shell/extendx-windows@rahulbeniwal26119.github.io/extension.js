@@ -1,5 +1,6 @@
-// ExtendX: Put Windows Back
+// ExtendX GNOME helper: puts windows back, and keeps the pointer visible on the device.
 //
+// 1. Put windows back.
 // GNOME gives every reconnected ExtendX display a new identity, so it never moves windows
 // back by itself, and on Wayland only GNOME Shell may move other apps' windows. ExtendX
 // tells this extension which monitor is the device's (Track); while it's there, we note
@@ -8,6 +9,13 @@
 // screen (so a portrait/landscape change still fits), maximized ones maximized.
 //
 // Only windows still open are moved; nothing is kept across logins.
+//
+// 2. Keep the pointer visible. ExtendX's picture comes from GNOME's screen-cast stream,
+// which also says where the pointer is; GNOME 50 often stops sending that for a virtual
+// monitor (after the pointer has left and come back, or over a still screen), so the device
+// lost the pointer. While the pointer is on the device's monitor we report it ourselves
+// (Pointer signal, ~125 a second), and once more as it leaves. The stream still supplies
+// the pointer's picture.
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -22,6 +30,13 @@ const IFACE = `
     <method name="Track">
       <arg type="s" direction="in" name="connector"/>
     </method>
+    <signal name="Pointer">
+      <arg type="i" name="x"/>
+      <arg type="i" name="y"/>
+      <arg type="i" name="width"/>
+      <arg type="i" name="height"/>
+      <arg type="b" name="visible"/>
+    </signal>
     <property name="Version" type="u" access="read"/>
   </interface>
 </node>`;
@@ -50,10 +65,21 @@ export default class PutWindowsBack extends Extension {
             this._snapshot();
             return GLib.SOURCE_CONTINUE;
         });
+        this._tracker = global.backend.get_cursor_tracker();
+        this._pointerIds = ['position-invalidated', 'visibility-changed'].map(
+            signal => this._tracker.connect(signal, () => this._pointerMoved()));
+        this._pointerTimer = 0;
+        this._pointerDirty = false;
+        this._pointerInside = false;
     }
 
     disable() {
         GLib.source_remove(this._timer);
+        for (const id of this._pointerIds)
+            this._tracker.disconnect(id);
+        this._tracker = null;
+        if (this._pointerTimer)
+            GLib.source_remove(this._pointerTimer);
         if (this._retry)
             GLib.source_remove(this._retry);
         this._dbus.unexport();
@@ -65,13 +91,14 @@ export default class PutWindowsBack extends Extension {
     }
 
     get Version() {
-        return 1;
+        return 2;   // 2: Pointer signal
     }
 
     /** D-Bus: the device's display is (now) this connector. Put its windows back. */
     Track(connector) {
         this._connector = connector;
         this._serial = null;
+        this._pointerInside = false;
         // The new monitor can take a moment to show up in GNOME's layout.
         if (this._retry)
             GLib.source_remove(this._retry);
@@ -81,6 +108,7 @@ export default class PutWindowsBack extends Extension {
             if (found) {
                 this._serial = found.serial;
                 this._restore(found.index);
+                this._sendPointer();
             }
             if (found || --tries <= 0) {
                 this._retry = 0;
@@ -104,6 +132,41 @@ export default class PutWindowsBack extends Extension {
     _monitor() {
         const found = this._find();
         return found && this._serial !== null && found.serial === this._serial ? found.index : -1;
+    }
+
+    /** The pointer moved or was shown/hidden. Report at most every 8 ms; the last move
+     *  of a burst is always sent, so the pointer ends up where it really is. */
+    _pointerMoved() {
+        if (this._pointerTimer) {
+            this._pointerDirty = true;
+            return;
+        }
+        this._sendPointer();
+        this._pointerTimer = GLib.timeout_add(GLib.PRIORITY_HIGH, 8, () => {
+            if (!this._pointerDirty) {
+                this._pointerTimer = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            this._pointerDirty = false;
+            this._sendPointer();
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    /** Tell ExtendX where the pointer is on the device's monitor (or that it left). */
+    _sendPointer() {
+        const index = this._monitor();
+        if (index < 0 || !this._dbus)
+            return;
+        const g = global.display.get_monitor_geometry(index);
+        const [x, y] = global.get_pointer();
+        const inside = x >= g.x && y >= g.y && x < g.x + g.width && y < g.y + g.height &&
+            this._tracker.get_pointer_visible();
+        if (!inside && !this._pointerInside)
+            return;   // elsewhere, and ExtendX already knows
+        this._pointerInside = inside;
+        this._dbus.emit_signal('Pointer',
+            new GLib.Variant('(iiiib)', [x - g.x, y - g.y, g.width, g.height, inside]));
     }
 
     _snapshot() {
