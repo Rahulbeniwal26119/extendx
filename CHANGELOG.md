@@ -1,12 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+Portrait mode, and a fix for pairing over USB. Update **both** apps.
+
+### New
+
+- **Portrait mode.** Hold your device upright and the display on the computer turns tall,
+  good for documents, code and chat. It follows how you hold the device (and respects the
+  rotation lock). To keep one shape, choose **⚙ → Orientation → Landscape** or **Portrait**.
+  When mirroring, the picture stays wide.
 
 ### Fixed
 
 - **Pairing over USB could reject the right PIN.** After an earlier attempt was abandoned,
   its messages could stay on the cable, and the app checked the PIN against that old session.
-  The app now ignores anything that doesn't answer its own connection. Update both apps.
+  The app now ignores anything that doesn't answer its own connection.
 
 ## 0.2.0
 
