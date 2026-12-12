@@ -4,19 +4,20 @@
 
 # ExtendX
 
-**Your Android tablet, now a second monitor for Linux.**
+**Your Android tablet, now a second monitor for Linux and Windows.**
 
-Extend your GNOME Wayland desktop to an Android phone or tablet over **USB or Wi-Fi**.<br>
+Extend or mirror your **Linux (GNOME/Wayland)** or **Windows 10/11** desktop to an Android phone or tablet.<br>
 Drag windows onto a separate screen, control it by touch, and keep your setup local.
 
-[**Windows 10/11 preview**](#windows-preview) · Mirror a screen, or extend onto one, over Wi-Fi or USB tethering.
+[**Windows support is under development**](#windows-preview) · The v0.1.0 preview connects over Wi-Fi or USB tethering. [Compare features with Linux](#windows-development-status).
 
 [![CI](https://github.com/Rahulbeniwal26119/extendx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rahulbeniwal26119/extendx/actions/workflows/ci.yml)
 ![Linux: GNOME on Wayland](https://img.shields.io/badge/Linux-GNOME%20%2F%20Wayland-3584e4)
+![Windows 10/11 preview](https://img.shields.io/badge/Windows-10%20%2F%2011%20preview-0078d4)
 ![Android 7 or newer](https://img.shields.io/badge/Android-7.0%2B-3ddc84)
 [![License: GPL v3 or later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 
-[**Download Windows installer**](https://github.com/Rahulbeniwal26119/extendx/releases/download/windows-v0.1.0/ExtendX-Setup-0.1.0.exe) · [**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/extendx_0.4.0_amd64.deb) · [**Latest release**](https://github.com/Rahulbeniwal26119/extendx/releases/latest)
+[**Download Windows v0.1.0**](https://github.com/Rahulbeniwal26119/extendx/releases#release-windows-v0.1.0) · [**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/extendx_0.4.0_amd64.deb) · [**All releases**](https://github.com/Rahulbeniwal26119/extendx/releases)
 
 <img src="docs/screenshots/hero.png" width="100%" alt="ExtendX desktop app alongside an Android tablet used as a second Linux monitor">
 
@@ -30,6 +31,9 @@ Keep documentation beside your editor, give a terminal or chat its own screen, o
 spare Android tablet into a reference display. ExtendX creates an independent virtual
 monitor: arrange it in **Settings → Displays** and drag windows onto it. Prefer the same
 picture on both screens? Switch to **mirror** mode at any time.
+
+The features below describe the **Linux GNOME/Wayland host**. The Windows preview
+supports a smaller set of features; see the [Windows comparison](#windows-development-status).
 
 | Feature | What you get |
 | --- | --- |
@@ -52,6 +56,10 @@ picture on both screens? Switch to **mirror** mode at any time.
 
 ### Windows preview
 
+**Windows support is under active development.** v0.1.0 is the first Windows preview;
+features are still being added and you may encounter bugs. See the
+[Windows v0.1.0 release and downloads](https://github.com/Rahulbeniwal26119/extendx/releases#release-windows-v0.1.0).
+
 Download [**ExtendX-Setup-0.1.0.exe**](https://github.com/Rahulbeniwal26119/extendx/releases/download/windows-v0.1.0/ExtendX-Setup-0.1.0.exe)
 and run it.
 It installs for your account only, with no Administrator prompt and nothing else to
@@ -71,8 +79,26 @@ The Windows host sends a display and its cursor to the
 It encodes video on the CPU by default and works without a dedicated graphics card.
 **Mirroring** works out of the box. **Extending** onto a separate screen also works, once a
 virtual display driver is installed: see [Extend on Windows](#extend-on-windows).
-The direct USB accessory connection, one-window mode, audio forwarding and
-pressure-sensitive pen are currently GNOME features.
+
+#### Windows development status
+
+Wi-Fi, USB tethering, PIN pairing, encrypted streaming, cursor updates, and resolution
+and frame-rate controls are available on Windows. These are the main differences from
+the Linux host:
+
+| Feature | Linux (GNOME/Wayland) | Windows v0.1.0 preview |
+| --- | --- | --- |
+| Extend the desktop | Built-in virtual monitor | Requires a separate virtual display driver; use **Set Up…** in ExtendX. |
+| Wired USB connection | Direct Android USB accessory connection | USB tethering only; direct USB accessory mode is not available yet. |
+| Touch input | Native touchscreen input | Single-finger mouse control for taps and drags; enable **Touch Input** first. Native multitouch is not available yet. |
+| Share one window | Available with GNOME Helper | Not available yet; share a display instead. |
+| Forward computer audio | Available | Not available yet. |
+| Stylus pressure, tilt, buttons, eraser, and palm rejection | Available | Not available yet. |
+| Android keyboard shortcut bar | Available | Not available yet. |
+| Rotate the extended display with device orientation | Automatic | Automatic rotation is not available yet. |
+| Restore windows to the tablet after reconnecting | Available with GNOME Helper | Not available yet. |
+
+#### Connect from Android
 
 1. On Windows 10/11 x64, install ExtendX using the installer above and open it from the
    Start menu. For a source checkout, install
