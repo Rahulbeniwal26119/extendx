@@ -4,7 +4,7 @@ param([string]$Installer)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$version = (Get-Content (Join-Path $root 'VERSION') -Raw).Trim()
+$version = (Get-Content (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
 if (-not $Installer) {
     $Installer = Join-Path $root "dist\ExtendX-Setup-$version.exe"
 }

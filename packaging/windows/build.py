@@ -137,7 +137,7 @@ def main():
     parser.add_argument("--iscc", metavar="EXE",
                         help="path to ISCC.exe, including a portable Inno Setup compiler")
     args = parser.parse_args()
-    with open(os.path.join(ROOT, "VERSION"), encoding="ascii") as handle:
+    with open(os.path.join(ROOT, "packaging", "windows", "VERSION"), encoding="ascii") as handle:
         version = handle.read().strip()
     shutil.rmtree(STAGE, ignore_errors=True)
     os.makedirs(STAGE)

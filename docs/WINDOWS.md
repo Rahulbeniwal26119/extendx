@@ -4,17 +4,20 @@ ExtendX is free and open source under GPLv3. No paid license or activation key i
 The Windows installer is **not yet digitally signed**. Code signing verifies a publisher's
 identity and is separate from the project's software license.
 
+Windows is versioned separately in `packaging/windows/VERSION`. Its first release is
+v0.1.0; the published Android and Linux packages remain v0.4.0.
+
 ## Install the Windows preview
 
 1. On Windows 10/11 x64, download
-   [ExtendX-Setup-0.5.0.exe](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-Setup-0.5.0.exe).
+   [ExtendX-Setup-0.1.0.exe](https://github.com/Rahulbeniwal26119/extendx/releases/download/windows-v0.1.0/ExtendX-Setup-0.1.0.exe).
    Python and FFmpeg are bundled; you do not need to install them separately.
 2. Run the installer. It installs only for your Windows account, normally in
    `%LOCALAPPDATA%\Programs\ExtendX`, without an Administrator prompt. Open **ExtendX** from
    the Start menu afterward. You can remove it in **Settings → Apps**.
 3. Install the existing signed
    [Android v0.4.0 companion app](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk)
-   on your phone or tablet. The v0.5.0 desktop release does not require a new Android APK.
+   on your phone or tablet. The Windows v0.1.0 release does not require a new Android APK.
 
 ### If Windows blocks the installer
 
@@ -39,10 +42,10 @@ and [Smart App Control FAQ](https://support.microsoft.com/en-us/windows/security
 Download `SHA256SUMS` from the same release. In PowerShell, run:
 
 ```powershell
-Get-FileHash .\ExtendX-Setup-0.5.0.exe -Algorithm SHA256
+Get-FileHash .\ExtendX-Setup-0.1.0.exe -Algorithm SHA256
 ```
 
-Compare the hash with the `ExtendX-Setup-0.5.0.exe` line in `SHA256SUMS`. A matching checksum
+Compare the hash with the `ExtendX-Setup-0.1.0.exe` line in `SHA256SUMS`. A matching checksum
 checks file integrity; it does not provide a digital signature or override Windows policy.
 
 ## Connect and pair your device
@@ -73,8 +76,8 @@ the PC and use Mirror or Extend with a configured virtual display.
 1. Install [64-bit Python 3.12](https://www.python.org/downloads/windows/) with its Windows
    launcher (`py`).
 2. Download and extract the
-   [v0.5.0 source ZIP](https://github.com/Rahulbeniwal26119/extendx/archive/refs/tags/v0.5.0.zip),
-   or clone the repository and check out `v0.5.0`.
+   [Windows v0.1.0 source ZIP](https://github.com/Rahulbeniwal26119/extendx/archive/refs/tags/windows-v0.1.0.zip),
+   or clone the repository and check out `windows-v0.1.0`.
 3. Open the extracted folder, then double-click `packaging\windows\ExtendX.cmd`.
    The first launch downloads dependencies into `build\windows` and opens the ExtendX
    window. Leave that folder in place; the Start menu shortcut points to it.

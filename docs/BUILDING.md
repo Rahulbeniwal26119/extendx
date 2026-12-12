@@ -121,8 +121,9 @@ the higher-quality settings when the tablet connects over the USB adapter.
 The release installer, `dist\ExtendX-Setup-<version>.exe`, is built by
 [`packaging/windows/build.py`](../packaging/windows/build.py) and
 [`extendx.iss`](../packaging/windows/extendx.iss) with
-[Inno Setup 6](https://jrsoftware.org/isinfo.php). The Release workflow builds it on every
-tag; CI builds it on every pull request.
+[Inno Setup 6](https://jrsoftware.org/isinfo.php). Its version comes from
+`packaging/windows/VERSION`, independently of the Linux/Android `VERSION`. The Windows
+release workflow builds it for `windows-v*` tags; CI builds it on every pull request.
 
 ```powershell
 python packaging\windows\build.py               # needs pip and Inno Setup 6

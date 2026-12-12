@@ -2,17 +2,21 @@
 
 ## Unreleased
 
-## 0.5.0
+Android source now respects the Windows host's supported modes and view-only input, hides
+unavailable GNOME options, and explains unsupported extension requests. These compatibility
+changes await a future signed Android release; the published Android app remains v0.4.0.
 
-Windows and Linux desktop release. Use the existing signed
+## Windows 0.1.0
+
+First Windows release. Use the existing signed
 [Android v0.4.0 app](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk)
 as the companion. Android client improvements in this source tree will be included in a
 future signed Android release.
 
-**Windows installer signing:** `ExtendX-Setup-0.5.0.exe` is currently unsigned. SmartScreen
+**Windows installer signing:** `ExtendX-Setup-0.1.0.exe` is currently unsigned. SmartScreen
 may offer **More info → Run anyway**; Smart App Control or managed PC policies can block it
 entirely. Installing for only your account does not bypass those checks. See the
-[Windows setup guide](https://github.com/Rahulbeniwal26119/extendx/blob/v0.5.0/docs/WINDOWS.md)
+[Windows setup guide](https://github.com/Rahulbeniwal26119/extendx/blob/windows-v0.1.0/docs/WINDOWS.md)
 for installation, pairing, verification and source launch instructions. ExtendX is free
 and open source under GPLv3; no paid license or activation key is needed.
 
@@ -62,8 +66,6 @@ and open source under GPLv3; no paid license or activation key is needed.
   the app did nothing.** Mirroring can only send the pixels your computer's display has, so
   a device with a larger panel stretches the picture. The app and the docs now say so, and
   **Extend display** gives you native resolution instead.
-- **Tapping "Extend display" against a computer that can't extend waited forever.** The app
-  now says so and keeps mirroring, the same way it already did for mirroring.
 - **Installing the virtual display driver could leave it with no monitor.** The driver
   adds a monitor only when it finds its settings file, which setup did not always write.
   Setup now writes it, restarts the driver so it reads it, and fixes an install that is

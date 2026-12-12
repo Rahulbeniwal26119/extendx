@@ -1,8 +1,8 @@
 name: Release
 
-# Push a tag like v0.1.0 (matching VERSION). This builds the .deb on Ubuntu 24.04 and the
-# Windows installer on Windows, and drafts a GitHub release with both. The APK is signed on
-# the maintainer's machine and added with `./release.sh publish`, which also publishes it.
+# Push a tag like v0.1.0 (matching VERSION). This builds the .deb on Ubuntu 24.04 and
+# drafts a GitHub release with it. The APK is signed on the maintainer's machine and added
+# with `./release.sh publish`, which also publishes the release.
 on:
   push:
     tags: ["v*"]
@@ -28,58 +28,13 @@ jobs:
         run: |
           host/capture/build.sh
           packaging/build-deb.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: deb
-          path: dist/*.deb
-
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Check tag matches VERSION
-        shell: bash
-        run: |
-          test "v$(cat VERSION)" = "$GITHUB_REF_NAME" || {
-            echo "Tag $GITHUB_REF_NAME doesn't match VERSION $(cat VERSION)"; exit 1; }
-      - run: python -m pip install -r host/requirements-windows.txt
-      - run: python -m unittest discover -s host -p "test_windows.py"
-      - name: Install Inno Setup
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y --no-progress
-          }
-      - name: Build installer
-        run: python packaging/windows/build.py
-      - name: Test install, update and uninstall
-        shell: pwsh
-        run: ./packaging/windows/test-installer.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: dist/ExtendX-Setup-*.exe
-          if-no-files-found: error
-
-  draft:
-    needs: [deb, windows]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
+          cd dist && sha256sum *.deb > SHA256SUMS
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd dist && sha256sum *.deb ExtendX-Setup-*.exe > SHA256SUMS && cd ..
           # Use this version's section of CHANGELOG.md as the release notes.
           awk -v v="$(cat VERSION)" '/^## /{p=($2==v); next} p' CHANGELOG.md > notes.md
           if [ -s notes.md ]; then notes="--notes-file=notes.md"; else notes="--generate-notes"; fi
-          gh release create "$GITHUB_REF_NAME" dist/*.deb dist/ExtendX-Setup-*.exe dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/*.deb dist/SHA256SUMS \
             --draft --title "ExtendX $GITHUB_REF_NAME" "$notes"

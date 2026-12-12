@@ -16,7 +16,7 @@ Drag windows onto a separate screen, control it by touch, and keep your setup lo
 ![Android 7 or newer](https://img.shields.io/badge/Android-7.0%2B-3ddc84)
 [![License: GPL v3 or later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 
-[**Download Windows installer**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-Setup-0.5.0.exe) · [**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/extendx_0.5.0_amd64.deb) · [**Latest release**](https://github.com/Rahulbeniwal26119/extendx/releases/latest)
+[**Download Windows installer**](https://github.com/Rahulbeniwal26119/extendx/releases/download/windows-v0.1.0/ExtendX-Setup-0.1.0.exe) · [**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/extendx_0.4.0_amd64.deb) · [**Latest release**](https://github.com/Rahulbeniwal26119/extendx/releases/latest)
 
 <img src="docs/screenshots/hero.png" width="100%" alt="ExtendX desktop app alongside an Android tablet used as a second Linux monitor">
 
@@ -52,7 +52,7 @@ picture on both screens? Switch to **mirror** mode at any time.
 
 ### Windows preview
 
-Download [**ExtendX-Setup-0.5.0.exe**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-Setup-0.5.0.exe)
+Download [**ExtendX-Setup-0.1.0.exe**](https://github.com/Rahulbeniwal26119/extendx/releases/download/windows-v0.1.0/ExtendX-Setup-0.1.0.exe)
 and run it.
 It installs for your account only, with no Administrator prompt and nothing else to
 install, and adds ExtendX to the Start menu. Remove it from **Settings → Apps**.
@@ -158,17 +158,19 @@ supported yet; [compatibility reports](https://github.com/Rahulbeniwal26119/exte
 | Install on | Current download |
 | --- | --- |
 | Android phone or tablet | [**ExtendX-0.4.0.apk**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) |
-| Windows 10/11 x64 computer | [**ExtendX-Setup-0.5.0.exe**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-Setup-0.5.0.exe) (unsigned; [setup guide](docs/WINDOWS.md)) |
-| Linux computer | [**extendx_0.5.0_amd64.deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/extendx_0.5.0_amd64.deb) |
-| Desktop file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/SHA256SUMS) |
+| Windows 10/11 x64 computer | [**ExtendX-Setup-0.1.0.exe**](https://github.com/Rahulbeniwal26119/extendx/releases/download/windows-v0.1.0/ExtendX-Setup-0.1.0.exe) (unsigned; [setup guide](docs/WINDOWS.md)) |
+| Linux computer | [**extendx_0.4.0_amd64.deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/extendx_0.4.0_amd64.deb) |
+| Windows file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/windows-v0.1.0/SHA256SUMS) |
+| Android/Linux file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/SHA256SUMS) |
 
-The v0.5.0 desktop release uses the existing signed Android v0.4.0 companion app. Its APK
-and checksum remain in the [v0.4.0 release](https://github.com/Rahulbeniwal26119/extendx/releases/tag/v0.4.0).
+Windows has its own version: [v0.1.0](https://github.com/Rahulbeniwal26119/extendx/releases/tag/windows-v0.1.0).
+The published Android and Linux packages remain at v0.4.0; their files and checksums
+are in the [v0.4.0 release](https://github.com/Rahulbeniwal26119/extendx/releases/tag/v0.4.0).
 
 Install the Linux package:
 
 ```bash
-sudo apt install ./extendx_0.5.0_amd64.deb
+sudo apt install ./extendx_0.4.0_amd64.deb
 ```
 
 Open the APK on Android and allow installation from that source when prompted. Use the
