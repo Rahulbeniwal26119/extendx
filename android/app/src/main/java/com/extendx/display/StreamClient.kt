@@ -125,6 +125,11 @@ class StreamClient(
         private set
     /** The computer can switch between extending and mirroring (newer hosts only). */
     @Volatile var canMirror = false
+    /** Older hosts only extend and omit the list of modes. */
+    @Volatile var canExtend = true
+        private set
+    @Volatile var touchEnabled = true
+        private set
     /** The computer can show one of its windows here (newer hosts only). */
     @Volatile var canWindow = false
     /** Showing one of the computer's windows (then [mirroring] is true too). */
@@ -293,9 +298,10 @@ class StreamClient(
 
             val (header, secureInput) = authenticate(input)
             input = DataInputStream(BufferedInputStream(secureInput, 1 shl 16))
-            listener.onStatus(if (usb != null) "Adding display…" else "Adding display on $host…")
             if (header.has("error")) throw IOException(header.getString("error"))
             mirroring = header.optString("mode") == "mirror"
+            listener.onStatus(if (mirroring) "Mirroring screen…" else "Adding display…")
+            touchEnabled = header.optBoolean("touch", true)
             penKnown = header.has("pen")
             canRotate = header.optBoolean("rotate", false)
             canAudio = header.optBoolean("audio", false)
@@ -304,6 +310,7 @@ class StreamClient(
             val modes = header.optJSONArray("modes")?.let { m -> (0 until m.length()).map { m.optString(it) } }
                 ?: emptyList()
             canMirror = "mirror" in modes
+            canExtend = modes.isEmpty() || "extend" in modes
             canWindow = "window" in modes
             mime = if (header.getString("codec") == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8
             else MediaFormat.MIMETYPE_VIDEO_AVC

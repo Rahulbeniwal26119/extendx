@@ -9,12 +9,14 @@
 Extend your GNOME Wayland desktop to an Android phone or tablet over **USB or Wi-Fi**.<br>
 Drag windows onto a separate screen, control it by touch, and keep your setup local.
 
+[**Windows 10/11 preview**](#windows-preview) · Mirror a screen, or extend onto one, over Wi-Fi or USB tethering.
+
 [![CI](https://github.com/Rahulbeniwal26119/extendx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rahulbeniwal26119/extendx/actions/workflows/ci.yml)
 ![Linux: GNOME on Wayland](https://img.shields.io/badge/Linux-GNOME%20%2F%20Wayland-3584e4)
 ![Android 7 or newer](https://img.shields.io/badge/Android-7.0%2B-3ddc84)
 [![License: GPL v3 or later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 
-[**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/extendx_0.4.0_amd64.deb) · [**Latest release**](https://github.com/Rahulbeniwal26119/extendx/releases/latest)
+[**Download Windows installer**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-Setup-0.5.0.exe) · [**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/extendx_0.5.0_amd64.deb) · [**Latest release**](https://github.com/Rahulbeniwal26119/extendx/releases/latest)
 
 <img src="docs/screenshots/hero.png" width="100%" alt="ExtendX desktop app alongside an Android tablet used as a second Linux monitor">
 
@@ -48,7 +50,101 @@ picture on both screens? Switch to **mirror** mode at any time.
 
 ## Get started
 
-### Requirements
+### Windows preview
+
+Download [**ExtendX-Setup-0.5.0.exe**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-Setup-0.5.0.exe)
+and run it.
+It installs for your account only, with no Administrator prompt and nothing else to
+install, and adds ExtendX to the Start menu. Remove it from **Settings → Apps**.
+
+**The Windows installer is currently unsigned.** ExtendX is free and open source under
+the GPLv3 license; a paid license or activation key is not required. If SmartScreen shows
+"Windows protected your PC", **More info → Run anyway** may be available after you verify
+the download came from this repository. **Smart App Control and managed PC policies can
+block the installer entirely**, even though it installs only for your account. They do
+not offer the same override. Keep those protections enabled and use the
+[source instructions](docs/WINDOWS.md#run-from-source) if your PC permits them, or wait for
+a signed installer. See the [Windows setup guide](docs/WINDOWS.md) for details.
+
+The Windows host sends a display and its cursor to the
+[Android 0.4.0 app](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk).
+It encodes video on the CPU by default and works without a dedicated graphics card.
+**Mirroring** works out of the box. **Extending** onto a separate screen also works, once a
+virtual display driver is installed: see [Extend on Windows](#extend-on-windows).
+The direct USB accessory connection, one-window mode, audio forwarding and
+pressure-sensitive pen are currently GNOME features.
+
+1. On Windows 10/11 x64, install ExtendX using the installer above and open it from the
+   Start menu. For a source checkout, install
+   [Python 3.12](https://www.python.org/downloads/windows/) with the Python launcher and
+   double-click [ExtendX.cmd](packaging/windows/ExtendX.cmd). The source launcher's first
+   run downloads the Python dependencies and FFmpeg into `build\windows`, then the
+   **ExtendX window** opens: start and stop sharing, allow a device, set up the separate
+   screen, and change settings without touching a terminal. Passing any flag runs the
+   console host instead, so every option below still works.
+2. Click **Start Sharing**. Connect both devices to the same private Wi-Fi network or use
+   USB tethering. If Windows Firewall prompts you, allow access on private networks. In the
+   Android app, select **Mirror** and tap your PC. You can also enter an IP shown in the
+   ExtendX window.
+3. Click **Allow** in the PC window and enter its six-digit PIN on Android. Click
+   **Don't Allow** to decline. With the console host, press **Y** or **N** instead.
+   Paired devices can reconnect while the host is running.
+
+The window has a **Touch Input** switch for mouse control, and a **Set Up…** button for the
+separate screen (**Turn On…** if the driver is installed but its screen is off). Pick
+**Extend** or **Mirror** in the app on your device; the PC follows. Only one window opens at
+a time. Everything it does is also a flag on the console host.
+
+The default is view only. Turn on **Touch Input** to control the mouse with taps and drags,
+and click **Stop Sharing** to stop. With the console host, use
+`.\packaging\windows\ExtendX.cmd --allow-input` and press **Ctrl+C** to stop.
+See the [Windows host instructions](docs/BUILDING.md#windows-host)
+for troubleshooting and tests.
+
+The host lists every display it can see when it starts. To use one that is not the primary,
+pass `--display DISPLAY2`, `--display 2`, or part of its adapter name. `--no-extend` keeps the
+host on your real screen even when a virtual display is available.
+
+#### Extend on Windows
+
+Windows has no API that creates a monitor, so a separate screen needs a **virtual display
+driver**. ExtendX does not ship one, but it can install one for you: click **Set Up…** in
+the ExtendX window and approve the Windows Administrator prompt. For a source checkout,
+you can also run this from an **Administrator** PowerShell in the project root:
+
+```powershell
+.\packaging\windows\ExtendX.cmd --setup-display --panel 2944x1840
+```
+
+Use your device's own screen resolution for `--panel`; leave it out if you don't know it and
+ExtendX will tell you the exact command to run later. This downloads the pinned release of
+[Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT),
+checks its SHA-256 and its Authenticode signature against the publisher ExtendX expects,
+shows you each step, and asks before it changes anything. Add `--dry-run` to see everything
+it would do and change nothing. ExtendX is not affiliated with that project; please report
+driver problems to it directly.
+
+Then start ExtendX. It reports `Can extend onto DISPLAY2 …` and the Android app offers
+**Extend display**. ExtendX sizes that display to your device's panel, so the picture
+arrives at native resolution instead of being scaled, and puts the size back when the
+device disconnects. Your real screens are never changed. Arrange where the screen sits in
+**Settings → System → Display** and drag windows onto it.
+
+Prefer to install a driver yourself? Any driver that adds a monitor Windows can see works,
+including [virtual-display-rs](https://github.com/MolotovCherry/virtual-display-rs) (MIT).
+Turn one of its monitors on and ExtendX will find it. If no virtual display is on, the host
+says so and the app offers mirroring only.
+
+On **Windows on ARM** this driver cannot be installed: Windows on ARM accepts only
+Microsoft-signed driver packages. Mirroring works there as usual.
+
+**For a wired connection**, plug in a data cable and enable **USB tethering** on Android.
+Start the host with `.\packaging\windows\ExtendX.cmd --usb`. Select the PC labeled
+**USB tethering** in the app or enter the IP shown in the terminal. This mode waits
+for the cable, keeps the stream off Wi-Fi and uses higher video quality. USB debugging
+is optional and can stay off.
+
+### Linux requirements
 
 - **Computer:** GNOME on **Wayland**. The `.deb` targets **Ubuntu 24.04+ / Debian 13+ on amd64**.
 - **Device:** an Android phone or tablet running **Android 7.0+**.
@@ -59,16 +155,20 @@ supported yet; [compatibility reports](https://github.com/Rahulbeniwal26119/exte
 
 ### 1. Download and install
 
-| Install on | Download v0.4.0 |
+| Install on | Current download |
 | --- | --- |
 | Android phone or tablet | [**ExtendX-0.4.0.apk**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) |
-| Linux computer | [**extendx_0.4.0_amd64.deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/extendx_0.4.0_amd64.deb) |
-| Check file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/SHA256SUMS) |
+| Windows 10/11 x64 computer | [**ExtendX-Setup-0.5.0.exe**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-Setup-0.5.0.exe) (unsigned; [setup guide](docs/WINDOWS.md)) |
+| Linux computer | [**extendx_0.5.0_amd64.deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/extendx_0.5.0_amd64.deb) |
+| Desktop file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/SHA256SUMS) |
+
+The v0.5.0 desktop release uses the existing signed Android v0.4.0 companion app. Its APK
+and checksum remain in the [v0.4.0 release](https://github.com/Rahulbeniwal26119/extendx/releases/tag/v0.4.0).
 
 Install the Linux package:
 
 ```bash
-sudo apt install ./extendx_0.4.0_amd64.deb
+sudo apt install ./extendx_0.5.0_amd64.deb
 ```
 
 Open the APK on Android and allow installation from that source when prompted. Use the
@@ -166,8 +266,16 @@ your computer's primary screen instead. The picture keeps the
 computer's shape and is scaled down to fit the device, so you may see black bars. The app remembers
 your choice. To mirror a different monitor, run the host with `--mirror-monitor <connector>`.
 
-**Does it work on Windows, macOS, KDE, or X11?** The current host supports GNOME on Wayland.
-Broader desktop support is a future direction, not a feature of this release.
+**Does it work on Windows, macOS, KDE, or X11?** Windows 10/11 has a
+[preview](#windows-preview) installer: mirroring works on its own, and extending
+works with a [virtual display driver](#extend-on-windows). GNOME on Wayland needs no extra
+driver. macOS, KDE and X11 are unsupported.
+
+**Why is the mirrored picture softer than my tablet's screen?** Mirroring can only send the
+pixels your computer's display has. If your tablet's panel is larger than that screen, it
+stretches the picture, and asking for a bigger resolution in the app cannot add detail.
+Extending avoids this: the display is created at your device's own resolution. On Windows
+that needs a [virtual display driver](#extend-on-windows).
 
 **Can it run without internet?** Yes. USB works directly; Wi-Fi uses your local network.
 Neither connection requires an account or cloud service.
@@ -206,8 +314,10 @@ computer's address manually over Wi-Fi. See [Troubleshooting](docs/TROUBLESHOOTI
 
 ## Build from source
 
-See [Building from source](docs/BUILDING.md). CI builds the Linux package and an Android debug
-APK on pushes to `main` and pull requests. Signed Android release APKs are built locally.
+See [Building from source](docs/BUILDING.md). CI tests Windows mirroring with generated video
+and builds the Linux package, Windows installer and an Android debug APK on pushes to
+`main` and pull requests. It also checks installing, updating and uninstalling on Windows.
+Signed Android release APKs are built locally.
 
 ## Contribute
 

@@ -1,5 +1,95 @@
 # Changelog
 
+## Unreleased
+
+## 0.5.0
+
+Windows and Linux desktop release. Use the existing signed
+[Android v0.4.0 app](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk)
+as the companion. Android client improvements in this source tree will be included in a
+future signed Android release.
+
+**Windows installer signing:** `ExtendX-Setup-0.5.0.exe` is currently unsigned. SmartScreen
+may offer **More info → Run anyway**; Smart App Control or managed PC policies can block it
+entirely. Installing for only your account does not bypass those checks. See the
+[Windows setup guide](https://github.com/Rahulbeniwal26119/extendx/blob/v0.5.0/docs/WINDOWS.md)
+for installation, pairing, verification and source launch instructions. ExtendX is free
+and open source under GPLv3; no paid license or activation key is needed.
+
+### New
+
+- **Use your device as a separate screen from Windows.** Windows has no way to create a
+  monitor on its own, so this needs a virtual display driver, which you install once; see
+  **Extend on Windows** in the README for two open-source choices. Turn one of its monitors
+  on, start ExtendX, and pick **Extend display** on your device. ExtendX sets that display
+  to the size closest to your device's own panel, so the picture arrives at native
+  resolution instead of being scaled, and puts the size back when you disconnect. Your real
+  screens are never changed. Arrange where it sits in **Settings → System → Display** and
+  drag windows onto it. You can switch between extending and mirroring while connected.
+- **A Windows installer.** Each release now includes `ExtendX-Setup-<version>.exe`. It
+  installs for your account only, with no Administrator prompt and no Python to install,
+  adds ExtendX to the Start menu with its icon, and uninstalls from Settings → Apps.
+- **A window on Windows, instead of a terminal.** Double-click `ExtendX.cmd` and the ExtendX
+  window opens: start and stop sharing, allow a device and see its PIN, set up the separate
+  screen, pick which screen to share, and change touch, encoder and frame rate. It looks and
+  reads like the GNOME app. Nothing extra is installed to show it, and it listens only on
+  this computer behind a token made fresh each run. Any command-line flag still runs the
+  console host as before. Only one window opens: launching ExtendX again brings the open
+  one to the front. Your device chooses Extend or Mirror each time it connects; the window
+  only says whether a separate screen is ready, and learns your device's exact size the
+  first time it connects. Changing touch, encoder, frame rate or screen while sharing
+  restarts sharing so the change takes effect at once. It opens with no console window
+  beside it, shows the ExtendX logo in its title bar and taskbar, and adds **ExtendX** to
+  the Start menu the first time, so you can pin it. The icon is drawn at every size
+  Windows uses, so it stays sharp in Start and on scaled displays.
+- **One command sets up the separate screen.** `ExtendX.cmd --setup-display --panel
+  2944x1840`, from an Administrator terminal, installs the virtual display driver extending
+  needs and teaches it your device's exact resolution, so the picture is never scaled. It
+  downloads one pinned release, checks its hash and its signature against the publisher
+  ExtendX expects, shows every step, and asks before changing anything; `--dry-run` shows
+  the lot and changes nothing. Not available on Windows on ARM, which accepts only
+  Microsoft-signed drivers.
+- **Choose which display to share on Windows** with `--display`: a device name
+  (`DISPLAY2`), a number (`2`), or part of the adapter's name. The host lists what it finds
+  when it starts. `--no-extend` offers mirroring only.
+
+### Fixed
+
+- **The Windows window did not show the pairing PIN after allowing a new device.** It
+  now displays the six-digit PIN until pairing finishes, keeps it visible after reopening
+  the window, and lets you cancel pairing from the dialog.
+- **Mirroring looked soft on a high-resolution device, and picking a bigger resolution in
+  the app did nothing.** Mirroring can only send the pixels your computer's display has, so
+  a device with a larger panel stretches the picture. The app and the docs now say so, and
+  **Extend display** gives you native resolution instead.
+- **Tapping "Extend display" against a computer that can't extend waited forever.** The app
+  now says so and keeps mirroring, the same way it already did for mirroring.
+- **Installing the virtual display driver could leave it with no monitor.** The driver
+  adds a monitor only when it finds its settings file, which setup did not always write.
+  Setup now writes it, restarts the driver so it reads it, and fixes an install that is
+  already in this state: click **Turn On** in the window. It no longer adds a second
+  device for the driver when one exists. Windows also tends to make a new virtual
+  monitor a copy of your main screen, or leave it off, so the device kept mirroring
+  after picking Extend. ExtendX now turns the virtual display on as a screen of its own
+  when your device picks Extend, and off again when it leaves; your other screens keep
+  their layout. Setup keeps a checked copy of the driver, so running it again needs no
+  internet, and a failed download says so plainly.
+- **Extending was slow and torn, at around 12 fps.** The virtual display was always
+  captured through GDI. It is usually an output of your graphics card, so it now uses
+  Desktop Duplication like a real screen, and the window's encoder defaults to
+  **Automatic**, which picks NVENC where there is one.
+- **An extended screen had bars above and below on most tablets.** The driver offers
+  only 16:9 sizes. Setup now adds your device's own size, learned when it first
+  connects, plus common tablet sizes in both orientations, so the screen is filled.
+  When the size is still missing, the window offers **Fit to Device** while extending.
+- **The cursor on the device was in the wrong place, or missing, while extending** or
+  sharing a screen other than the main one.
+- **Turning on Touch Input while sharing did nothing** until sharing was restarted by hand.
+- **Taps landed on the wrong monitor** when the shared display was not the primary one.
+- **Desktop Duplication was switched off whenever a second monitor was connected**, which
+  made mirroring slower than it needed to be. It is now used for any display that Windows
+  reports on the main graphics adapter.
+
 ## 0.4.0
 
 ### New

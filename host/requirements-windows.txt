@@ -1,0 +1,2 @@
+cryptography>=43
+imageio-ffmpeg>=0.6,<1

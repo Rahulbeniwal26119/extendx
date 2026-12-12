@@ -18,7 +18,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Encryption for the connection; mirrors the host's (extendx_host.py, "encryption").
+ * Encryption for the connection; mirrors the host's (extendx_protocol.py, "encryption").
  *
  * Each session: a fresh P-256 ECDH exchange. Our hello carries a hash of our key (a
  * commitment), the computer answers with its key, then we reveal ours. Everything after

@@ -17,16 +17,12 @@ Run with the *system* python (needs python3-gi + GStreamer), not a virtualenv:
     /usr/bin/python3 extendx_host.py
 """
 import argparse
-import base64
 import collections
 import fcntl
-import hashlib
-import hmac
 import concurrent.futures
 import json
 import os
 import secrets
-import queue
 import re
 import socket
 import struct
@@ -36,41 +32,24 @@ import threading
 import time
 
 import gi
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import extendx_protocol as protocol
+from extendx_protocol import (
+    CONFIG_DIR, DEFAULT_PORT, FLAG_AUDIO, FLAG_CURSOR, FLAG_SPRITE, FLAG_THUMB, FLAG_WINDOWS,
+    HEARTBEAT_TIMEOUT, MSG_AUDIO, MSG_FPS, MSG_KEY, MSG_KEYFRAME, MSG_MODE, MSG_PEN,
+    MSG_PEN_AXES, MSG_RESIZE, MSG_TOUCH, MSG_WINDOWS, PEN_DOWN, PEN_FLAG_BUTTON1,
+    PEN_FLAG_BUTTON2, PEN_FLAG_ERASER, PEN_LEAVE, PEN_MOVE,
+    TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, StreamSession, _write_private, computer_name,
+    discovery_loop, event, log,
+)
 
 gi.require_version("Gst", "1.0")
 from gi.repository import Gio, GLib, Gst  # noqa: E402
-
-MAGIC = "EXTENDX1"
-DEFAULT_PORT = 7860
-DISCOVERY_PORT = 7861
 
 SC_BUS, SC_PATH = "org.gnome.Mutter.ScreenCast", "/org/gnome/Mutter/ScreenCast"
 SC_IFACE, SC_SESSION, SC_STREAM = SC_BUS, SC_BUS + ".Session", SC_BUS + ".Stream"
 RD_BUS, RD_PATH = "org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop"
 RD_IFACE, RD_SESSION = RD_BUS, RD_BUS + ".Session"
-
-# Input messages from the client: type(u8) action(u8) slot(u8) x(f32) y(f32), x/y normalised 0..1
-INPUT_FMT = ">BBBff"
-INPUT_LEN = struct.calcsize(INPUT_FMT)
-TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP = 0, 1, 2
-
-# Frame header sent to the client: length(u32) flags(u8) pts_us(u64)
-FRAME_HDR = ">IBQ"
-FLAG_KEYFRAME = 1
-FLAG_CONFIG = 2   # payload is JSON {"codec","width","height"}: stream size changed
-FLAG_CURSOR = 4   # payload: i32 x, i32 y, u8 visible (hotspot position in stream pixels)
-FLAG_SPRITE = 8   # payload: i32 hot_x, i32 hot_y, u32 w, u32 h, RGBA pixels
-FLAG_AUDIO = 16   # payload: the computer's sound, raw PCM s16le 48 kHz stereo (apps that asked)
-FLAG_WINDOWS = 32  # payload: JSON about one-window mode: {"windows": [{"title","app"}]} (the
-                   # list asked for), {"error": "helper"} (GNOME Helper is off), {"closed": true}
-                   # (the shown window closed; back to extending). The list has "gen":
-FLAG_THUMB = 64    # payload: u16 gen, u16 place in that list, a PNG picture of the window
-# Cursor packets bypass flow control and are not acked: they're tiny and must never wait
-# behind video.
 
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture", "extendx-capture")
 
@@ -91,214 +70,13 @@ def wait_for_monitor_teardowns(limit=5.0):
         time.sleep(settle)
 
 
-ACK_TIMEOUT = 8.0  # seconds without a frame ack before the device counts as gone
-HEARTBEAT_TIMEOUT = 5.0  # seconds of silence from a heartbeat-sending device before it counts as gone
-MSG_TOUCH, MSG_KEYFRAME, MSG_ACK, MSG_RESIZE, MSG_FPS, MSG_BYE, MSG_PING = 1, 2, 3, 4, 5, 6, 7  # resize: x=w y=h; fps: x
-MSG_MODE = 8   # x: 0 = extend (own monitor), 1 = mirror an existing monitor, 2 = one window
-               # (y = its place in the last window list sent)
-# Pen: MSG_PEN_AXES (action = tilt x, slot = tilt y, both signed degrees; x = pressure 0..1)
-# comes first, then MSG_PEN (action = PEN_*, slot = PEN_FLAG_* bits, x/y normalised 0..1).
-MSG_PEN, MSG_PEN_AXES = 9, 10
-PEN_HOVER, PEN_DOWN, PEN_MOVE, PEN_UP, PEN_LEAVE = 0, 1, 2, 3, 4
-PEN_FLAG_ERASER, PEN_FLAG_BUTTON1, PEN_FLAG_BUTTON2 = 1, 2, 4
-MSG_KEY = 11   # action: 1 press / 0 release, x: X keysym (the device's shortcut bar)
-MSG_AUDIO = 12   # x: 1 = play the computer's sound on the device, 0 = on the computer
-MSG_WINDOWS = 13   # send the list of windows the device could show (FLAG_WINDOWS)
-# Frames sent but not yet acknowledged by the phone. Bounding this keeps latency low:
-# a slow link drops frames instead of piling them up in socket buffers (bufferbloat).
-MAX_INFLIGHT = 3
 # Encoders whose output we can pin to constrained-baseline H.264. Baseline has no frame
 # reordering, so phone decoders show each frame immediately instead of holding a few back.
 BASELINE_OK = {"nvh264enc", "nvcudah264enc", "nvautogpuh264enc", "openh264enc"}
 
 
-CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "extendx")
-TRUSTED_FILE = os.path.join(CONFIG_DIR, "trusted.json")   # paired devices (shared with the app)
-HOST_ID_FILE = os.path.join(CONFIG_DIR, "host_id")
 USB_FILE = os.path.join(CONFIG_DIR, "usb.json")   # {"allow": [serials], "ignore": [serials]}
 USB_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "usb", "extendx-usb")
-PIN_TRIES = 3
-PIN_TIMEOUT = 120
-_pairing_lock = threading.Lock()  # one pairing at a time
-_pairing_session = None           # the session waiting for a PIN (the app may deny it)
-
-
-def _write_private(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"   # unique: sessions run in parallel
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
-
-
-def load_trusted():
-    try:
-        with open(TRUSTED_FILE) as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_trusted(data):
-    _write_private(TRUSTED_FILE, json.dumps(data, indent=2))
-
-
-_NAME = {"value": ""}
-
-
-def computer_name():
-    """Name shown on devices: --name / EXTENDX_NAME, else the hostname."""
-    return _NAME["value"] or os.environ.get("EXTENDX_NAME") or socket.gethostname()
-
-
-_host_id_lock = threading.Lock()
-
-
-def host_id():
-    """A random id for this computer, so the app keeps one key per computer."""
-    with _host_id_lock:   # two first connections at once must not create two ids
-        return _host_id()
-
-
-def _host_id():
-    try:
-        with open(HOST_ID_FILE) as f:
-            hid = f.read().strip()
-        if hid:
-            return hid
-    except OSError:
-        pass
-    hid = secrets.token_hex(8)
-    _write_private(HOST_ID_FILE, hid)
-    return hid
-
-
-# --------------------------------------------------------------------------- encryption
-# Everything after the handshake is encrypted (AES-256-GCM), keys from a fresh P-256 ECDH
-# exchange each session. Paired devices mix in their pairing key, so only the computer
-# that paired with them can talk to them. Pairing itself: the device commits to its key
-# first (hash in its hello), and the PIN shown here is derived from the exchange, so a
-# man in the middle can't get the same PIN on both sides. The pairing key never travels.
-ENC_VERSION = 2
-
-
-def _hkdf(ikm, salt, info, n=32):
-    prk = hmac.new(salt or b"\0" * 32, ikm, "sha256").digest()
-    out, t, i = b"", b"", 1
-    while len(out) < n:
-        t = hmac.new(prk, t + info + bytes([i]), "sha256").digest()
-        out += t
-        i += 1
-    return out[:n]
-
-
-def transcript(*parts):
-    """Hash of the handshake: both sides compute it from what they sent and received."""
-    h = hashlib.sha256(b"extendx-v2")
-    for p in parts:
-        p = p.encode() if isinstance(p, str) else p
-        h.update(struct.pack(">I", len(p)) + p)
-    return h.digest()
-
-
-def pairing_pin(t):
-    return f"{int.from_bytes(hashlib.sha256(b'extendx-v2 pin' + t).digest()[:8], 'big') % 10 ** 6:06d}"
-
-
-def auth_proof(key, t):
-    return hmac.new(key, b"extendx-v2 proof" + t, "sha256").hexdigest()
-
-
-def pair_confirm(z, t):
-    return hmac.new(_hkdf(z, b"", b"extendx-v2 confirm" + t), t, "sha256").hexdigest()
-
-
-def new_pairing_key(z, t):
-    return _hkdf(z, b"", b"extendx-v2 pairing" + t)
-
-
-def session_keys(z, pair_key, t):
-    """-> (computer-to-device key, device-to-computer key)"""
-    k = _hkdf(z, pair_key or b"", b"extendx-v2 session" + t, 64)
-    return k[:32], k[32:]
-
-
-class SecureSocket:
-    """Wraps the connection after the handshake: every sendall() becomes one encrypted
-    record (u32 length + AES-GCM ciphertext), recv() returns decrypted bytes. Looks enough
-    like a socket for the session code (sendall, recv, settimeout, shutdown, close)."""
-
-    def __init__(self, sock, send_key, recv_key, pending=b""):
-        self.sock = sock
-        self.tx, self.rx = AESGCM(send_key), AESGCM(recv_key)
-        self.tx_n = self.rx_n = 0
-        self.raw = bytearray(pending)
-        self.plain = bytearray()
-        self.lock = threading.Lock()
-
-    @staticmethod
-    def _nonce(n):
-        return b"\0\0\0\0" + struct.pack(">Q", n)
-
-    def sendall(self, data):
-        with self.lock:
-            ct = self.tx.encrypt(self._nonce(self.tx_n), bytes(data), None)
-            self.tx_n += 1
-            self.sock.sendall(struct.pack(">I", len(ct)) + ct)
-
-    def _fill(self, n):
-        while len(self.raw) < n:
-            chunk = self.sock.recv(1 << 16)
-            if not chunk:
-                return False
-            self.raw += chunk
-        return True
-
-    def recv(self, n):
-        while not self.plain:
-            if not self._fill(4):
-                return b""
-            length = struct.unpack_from(">I", self.raw)[0]
-            if length < 16 or length > (64 << 20) + 16:
-                raise ConnectionError("corrupt encrypted record")
-            if not self._fill(4 + length):
-                return b""
-            ct = bytes(self.raw[4:4 + length])
-            del self.raw[:4 + length]
-            try:
-                self.plain += self.rx.decrypt(self._nonce(self.rx_n), ct, None)
-            except InvalidTag:
-                raise ConnectionError("message failed its integrity check") from None
-            self.rx_n += 1
-        out = bytes(self.plain[:n])
-        del self.plain[:n]
-        return out
-
-    def settimeout(self, t):
-        self.sock.settimeout(t)
-
-    def shutdown(self, how):
-        self.sock.shutdown(how)
-
-    def close(self):
-        self.sock.close()
-
-
-EVENTS = False          # --events: JSON status lines on stdout for the desktop app
-_event_lock = threading.Lock()
-
-
-def log(*a):
-    print(time.strftime("%H:%M:%S"), *a, flush=True, file=sys.stderr if EVENTS else sys.stdout)
-
-
-def event(kind, **data):
-    """One JSON line per state change, for the desktop app (only with --events)."""
-    if EVENTS:
-        with _event_lock:
-            print(json.dumps({"event": kind, **data}), flush=True)
 
 
 # --------------------------------------------------------------------------- D-Bus helpers
@@ -857,22 +635,14 @@ class NativePipeline:
 
 
 # --------------------------------------------------------------------------- one client session
-class ClientSession:
+class ClientSession(StreamSession):
     def __init__(self, sock, addr, mutter, args):
-        self.sock, self.addr, self.m, self.args = sock, addr, mutter, args
+        super().__init__(sock, addr, args)
+        self.m = mutter
         self.on_ready = None
-        self.device_id = None
         self.monitor = None
         self.pipeline = None
         self.sink = None
-        self.alive = True
-        self.out_q = queue.Queue(maxsize=2)
-        self.need_key = True
-        self.acks = False
-        self.inflight = 0
-        self.cv = threading.Condition()
-        self.stats = {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
-        self.size = (0, 0)          # current stream size (what touches map to, unless mirroring)
         self.mirror = False         # recording an existing monitor instead of adding one
         self.window_id = None       # ...or just this window (self.mirror is then True too)
         self.window_ids = []        # GNOME ids of the window list last sent to the device
@@ -886,7 +656,6 @@ class ClientSession:
         self.pen_axes = (1.0, 0, 0) # pressure, tilt x, tilt y (sent just before each pen event)
         self.pen_area = None        # (monitor rect, desktop rect, when looked up)
         self.keys_down = set()      # keysyms the device holds (released if it goes away)
-        self.codec = None
         self.src_caps = None        # capsfilter that decides the virtual monitor size
         self.node = None            # PipeWire node of the virtual monitor
         self.enc_name = None
@@ -894,145 +663,12 @@ class ClientSession:
         self.pipe_lock = threading.RLock()
         self.capture = "shm"
         self.cursor_ok = False      # client draws the cursor itself (native capture)
-        self.fps = 60               # what the device asked for, capped by --fps
         self.helper_stats = (0, 0, 0, 0)  # GNOME frames, encoded, cursor updates, best 1-s GNOME fps
-        self.send_lock = threading.Lock()
-        self.header_sent = False
         self.last_sprite = None     # sent again right after the header
         self.last_cursor = None
         self.gnome_pointer = False  # the GNOME helper extension reports the pointer
-        self.awaiting_first = False   # set after a (re)build until its first frame arrives
-        self.last_sample = time.monotonic()
-        self.last_rx = time.monotonic()
-        self.heartbeat = False
         self.enc_in = collections.deque(maxlen=16)  # encoder input times, for latency stats
-        self.sent_at = collections.deque(maxlen=64)  # send times of unacked frames (acks come in order)
-        self.rtt = []                                # frame -> ack round trips this period (ms)
         self.failed = threading.Event()
-        self.first_frame = threading.Event()
-
-    # client -> host: one JSON line
-    def _read_hello(self):
-        buf = b""
-        while b"\n" not in buf:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise ConnectionError("client closed during hello")
-            buf += chunk
-            if len(buf) > 65536:
-                raise ValueError("hello too large")
-        line, rest = buf.split(b"\n", 1)
-        return json.loads(line), rest
-
-    def _send_line(self, obj):
-        self.sock.sendall((json.dumps(obj) + "\n").encode())
-
-    def _read_line(self, buf, timeout):
-        """Next JSON line from the device, reusing bytes already read. -> (obj, rest)"""
-        deadline = time.time() + timeout
-        while b"\n" not in buf:
-            left = deadline - time.time()
-            if left <= 0:
-                raise TimeoutError("device took too long to answer")
-            self.sock.settimeout(left)
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise ConnectionError("device closed the connection")
-            buf += chunk
-            if len(buf) > 65536:
-                raise ValueError("message too large")
-        line, rest = buf.split(b"\n", 1)
-        return json.loads(line), rest
-
-    def _authenticate(self, hello, buf):
-        """Key exchange, then: paired devices prove they hold their key; new ones enter the
-        PIN shown here. Afterwards the connection is encrypted (self.sock is replaced)."""
-        global _pairing_session
-        dev = str(hello.get("device_id") or "")[:64]
-        name = str(hello.get("name", "device"))[:64]
-        commit = str(hello.get("commit") or "")
-        if hello.get("enc") != ENC_VERSION or not hello.get("auth") or not dev or len(commit) != 64:
-            raise RuntimeError("This ExtendX app is too old. Update it to connect.")
-        open_mode = bool(self.args.no_pairing)
-        trusted = load_trusted()
-        entry = trusted.get(dev) if not open_mode else None
-        known = bool(entry and entry.get("v") == ENC_VERSION)   # older pairings sent the key in the clear
-        nonce = secrets.token_hex(16)
-        priv = ec.generate_private_key(ec.SECP256R1())
-        my_pub = priv.public_key().public_bytes(serialization.Encoding.DER,
-                                                serialization.PublicFormat.SubjectPublicKeyInfo)
-        hid = host_id()
-        # "commit" echoes the device's: over USB the cable can still hold an earlier session's
-        # greeting, and this tells the device which greeting answers its own hello.
-        self._send_line({"v": 1, "auth": "hello", "enc": ENC_VERSION, "host_id": hid, "host": computer_name(),
-                         "commit": commit, "nonce": nonce, "known": known, "open": open_mode,
-                         "pub": base64.b64encode(my_pub).decode()})
-        msg, buf = self._read_line(buf, 15)
-        if msg.get("cancel"):
-            raise RuntimeError("cancelled on the device")
-        try:
-            dev_pub = base64.b64decode(str(msg.get("pub", "")), validate=True)
-        except ValueError:
-            dev_pub = b""
-        if not dev_pub or not hmac.compare_digest(hashlib.sha256(dev_pub).hexdigest(), commit.lower()):
-            raise RuntimeError("the device's key doesn't match what it promised")
-        try:
-            peer = serialization.load_der_public_key(dev_pub)
-            z = priv.exchange(ec.ECDH(), peer)
-        except (ValueError, TypeError):
-            raise RuntimeError("the device sent an unusable key") from None
-        t = transcript(dev, hid, nonce, commit, my_pub, dev_pub)
-
-        pair_key = None
-        if open_mode:
-            self._send_line({"v": 1, "auth": "ok"})
-        elif known and isinstance(msg.get("proof"), str) and hmac.compare_digest(
-                auth_proof(bytes.fromhex(entry["key"]), t), msg["proof"]):
-            pair_key = bytes.fromhex(entry["key"])
-            trusted[dev]["last_seen"] = int(time.time())
-            save_trusted(trusted)
-            self.device_id = dev
-            self._send_line({"v": 1, "auth": "ok"})
-        else:
-            if known and msg.get("proof"):
-                log(f"! {name} ({self.addr[0]}) sent a wrong key, asking for a PIN")
-            pair_key, buf = self._pair(dev, name, z, t, buf)
-            self._send_line({"v": 1, "auth": "paired"})
-        to_dev, from_dev = session_keys(z, pair_key, t)
-        self.sock = SecureSocket(self.sock, to_dev, from_dev, pending=buf)
-        return b""
-
-    def _pair(self, dev, name, z, t, buf):
-        """New device: show the PIN; the device checks it and confirms. -> (key, buf)"""
-        global _pairing_session
-        if not _pairing_lock.acquire(blocking=False):
-            raise RuntimeError("Another device is pairing right now. Try again in a minute.")
-        try:
-            _pairing_session = self
-            pin = pairing_pin(t)
-            log(f"  PAIRING {name} ({self.addr[0]}): enter PIN {pin} on the device")
-            event("pair_request", name=name, address=self.addr[0], pin=pin, device_id=dev)
-            self._send_line({"v": 1, "auth": "pin", "tries": PIN_TRIES})
-            msg, buf = self._read_line(buf, PIN_TIMEOUT)
-            if msg.get("cancel"):
-                raise RuntimeError("pairing cancelled on the device")
-            if not hmac.compare_digest(str(msg.get("confirm", "")), pair_confirm(z, t)):
-                raise RuntimeError("pairing failed: the PIN didn't match")
-            key = new_pairing_key(z, t)
-            trusted = load_trusted()
-            trusted[dev] = {"name": name, "key": key.hex(), "v": ENC_VERSION, "added": int(time.time()),
-                            "last_seen": int(time.time())}
-            save_trusted(trusted)
-            log(f"  paired with {name}")
-            event("pair_done", ok=True, name=name, device_id=dev)
-            self.device_id = dev
-            return key, buf
-        except Exception as e:
-            event("pair_done", ok=False, name=name, device_id=dev, message=str(e))
-            raise
-        finally:
-            _pairing_session = None
-            _pairing_lock.release()
 
     def _choose_size(self, w, h):
         # Apps that can rotate ask for a portrait monitor when held upright; older apps'
@@ -1162,31 +798,8 @@ class ClientSession:
             self.stats["n"] += 1
         st = sample.get_caps().get_structure(0)
         size = (st.get_value("width"), st.get_value("height"))
-        try:
-            self.out_q.put_nowait((key, pts // 1000, data, size))
-            self.need_key = False
-            self.first_frame.set()
-        except queue.Full:
-            # network can't keep up: drop, ask the encoder for a fresh keyframe
-            self.stats["dropped"] += 1
-            self.need_key = True
-            self._request_keyframe()
+        self._deliver(key, pts // 1000, data, size)
         return Gst.FlowReturn.OK
-
-    def _deliver(self, key, pts_us, data, size):
-        """Encoded frame from the native helper (same path as _on_sample)."""
-        self.last_sample = time.monotonic()
-        self.awaiting_first = False
-        if self.need_key and not key:
-            return
-        try:
-            self.out_q.put_nowait((key, pts_us, data, size))
-            self.need_key = False
-            self.first_frame.set()
-        except queue.Full:
-            self.stats["dropped"] += 1
-            self.need_key = True
-            self._request_keyframe()
 
     def _native_died(self):
         log("! capture helper exited")
@@ -1199,15 +812,6 @@ class ClientSession:
             return
         if self.first_frame.is_set() and self.alive:
             threading.Thread(target=self._rebuild, args=self.want_size, daemon=True).start()
-
-    def _send_unacked(self, payload, flags):
-        if not self.header_sent or not self.alive:
-            return
-        try:
-            with self.send_lock:
-                self.sock.sendall(struct.pack(FRAME_HDR, len(payload), flags, 0) + payload)
-        except OSError:
-            pass
 
     def _send_cursor(self, x, y, visible):
         self.last_cursor = (x, y, visible)
@@ -1237,49 +841,12 @@ class ClientSession:
             st = Gst.Structure.new_from_string("GstForceKeyUnit, all-headers=(boolean)true, count=(uint)0")
             self.sink.send_event(Gst.Event.new_custom(Gst.EventType.CUSTOM_UPSTREAM, st))
 
-    def _send_packet(self, data, flags, pts):
-        if self.acks:
-            with self.cv:
-                waited = time.monotonic()
-                while self.alive and self.inflight >= max(MAX_INFLIGHT, self.fps // 30):
-                    self.cv.wait(0.5)
-                    # No acks for this long: the app is gone. Over a USB cable nothing else
-                    # tells us (no TCP reset), and the virtual monitor must not linger.
-                    if time.monotonic() - waited > ACK_TIMEOUT:
-                        raise OSError("device stopped responding")
-                self.inflight += 1
-        with self.send_lock:
-            self.sock.sendall(struct.pack(FRAME_HDR, len(data), flags, pts) + data)
-        if self.acks:
-            self.sent_at.append(time.monotonic())
-
-    def _sender(self):
-        sent_size = self.size
-        try:
-            while self.alive:
-                try:
-                    key, pts, data, size = self.out_q.get(timeout=0.5)
-                except queue.Empty:
-                    continue
-                if size != sent_size:
-                    cfg = json.dumps({"codec": self.codec, "width": size[0], "height": size[1]}).encode()
-                    self._send_packet(cfg, FLAG_CONFIG, 0)
-                    sent_size = self.size = size
-                    log(f"  display resized to {size[0]}x{size[1]}")
-                    event("resized", width=size[0], height=size[1])
-                self._send_packet(data, FLAG_KEYFRAME if key else 0, pts)
-                self.stats["sent"] += 1
-                self.stats["bytes"] += len(data)
-        except OSError:
-            pass
-        self.close()
-
     def _stats_loop(self):
-        period = 2 if EVENTS else 5
+        period = 2 if protocol.EVENTS else 5
         while self.alive:
             time.sleep(period)
             st = self.stats
-            rtt, self.rtt = self.rtt, []
+            rtt, self.rtt = self.rtt, collections.deque(maxlen=1024)
             rtt_avg = round(sum(rtt) / len(rtt), 1) if rtt else None
             event("stats", fps=round(st["sent"] / period), mbit=round(st["bytes"] * 8 / period / 1e6, 1),
                   dropped=st["dropped"], rtt=rtt_avg, rtt_max=round(max(rtt), 1) if rtt else None)
@@ -1369,59 +936,42 @@ class ClientSession:
         self._rebuild(*self.want_size)
 
     def _input_loop(self, rest):
-        buf = rest
         try:
-            while self.alive:
-                while len(buf) >= INPUT_LEN:
-                    typ, action, slot, x, y = struct.unpack_from(INPUT_FMT, buf)
-                    buf = buf[INPUT_LEN:]
-                    if typ == MSG_TOUCH:
-                        # Mirroring: the picture is scaled; GNOME wants the monitor's pixels.
-                        w, h = self.src_size if self.mirror and self.src_size else self.size
-                        x = min(max(x, 0.0), 1.0) * (w - 1)
-                        y = min(max(y, 0.0), 1.0) * (h - 1)
-                        mon = self.monitor
-                        if mon is not None and w > 0:
-                            mon.touch(action, slot, x, y)
-                    elif typ == MSG_PEN_AXES:
-                        sx = action - 256 if action > 127 else action
-                        sy = slot - 256 if slot > 127 else slot
-                        self.pen_axes = (x, sx, sy)
-                    elif typ == MSG_PEN:
-                        self._pen(action, slot, x, y)
-                    elif typ == MSG_KEY:
-                        self._key(int(x), action == 1)
-                    elif typ == MSG_MODE:
-                        window = None
-                        if x >= 1.5:
-                            i = int(y)
-                            window = self.window_ids[i] if 0 <= i < len(self.window_ids) else None
-                            if window is None:
-                                continue
-                        threading.Thread(target=self.set_mode, args=(x >= 0.5, window), daemon=True).start()
-                    elif typ == MSG_WINDOWS:
-                        threading.Thread(target=self.send_window_list, daemon=True).start()
-                    elif typ == MSG_AUDIO:
-                        threading.Thread(target=self.set_audio, args=(x >= 0.5,), daemon=True).start()
-                    elif typ == MSG_KEYFRAME:
-                        self._request_keyframe()
-                    elif typ == MSG_FPS:
-                        self.set_fps(x)
-                    elif typ == MSG_RESIZE:
-                        self.resize(x, y)
-                    elif typ == MSG_BYE:      # device is leaving (needed over USB: no TCP FIN)
-                        raise EOFError
-                    elif typ == MSG_ACK:
-                        if self.sent_at:   # time for a frame to reach the device and its ack to return
-                            self.rtt.append((time.monotonic() - self.sent_at.popleft()) * 1000)
-                        with self.cv:
-                            self.inflight = max(0, self.inflight - 1)
-                            self.cv.notify()
-                chunk = self.sock.recv(4096)
-                if not chunk:
-                    break
-                self.last_rx = time.monotonic()
-                buf += chunk
+            for typ, action, slot, x, y in self._messages(rest):
+                if typ == MSG_TOUCH:
+                    # Mirroring: the picture is scaled; GNOME wants the monitor's pixels.
+                    w, h = self.src_size if self.mirror and self.src_size else self.size
+                    x = min(max(x, 0.0), 1.0) * (w - 1)
+                    y = min(max(y, 0.0), 1.0) * (h - 1)
+                    mon = self.monitor
+                    if mon is not None and w > 0:
+                        mon.touch(action, slot, x, y)
+                elif typ == MSG_PEN_AXES:
+                    sx = action - 256 if action > 127 else action
+                    sy = slot - 256 if slot > 127 else slot
+                    self.pen_axes = (x, sx, sy)
+                elif typ == MSG_PEN:
+                    self._pen(action, slot, x, y)
+                elif typ == MSG_KEY:
+                    self._key(int(x), action == 1)
+                elif typ == MSG_MODE:
+                    window = None
+                    if x >= 1.5:
+                        i = int(y)
+                        window = self.window_ids[i] if 0 <= i < len(self.window_ids) else None
+                        if window is None:
+                            continue
+                    threading.Thread(target=self.set_mode, args=(x >= 0.5, window), daemon=True).start()
+                elif typ == MSG_WINDOWS:
+                    threading.Thread(target=self.send_window_list, daemon=True).start()
+                elif typ == MSG_AUDIO:
+                    threading.Thread(target=self.set_audio, args=(x >= 0.5,), daemon=True).start()
+                elif typ == MSG_KEYFRAME:
+                    self._request_keyframe()
+                elif typ == MSG_FPS:
+                    self.set_fps(x)
+                elif typ == MSG_RESIZE:
+                    self.resize(x, y)
         except (OSError, GLib.Error, EOFError):
             pass
         self.close()
@@ -1685,7 +1235,6 @@ class ClientSession:
 
     def run(self):
         try:
-            self.sock.settimeout(10)
             hello, rest = self._read_hello()
             self.rotate = bool(hello.get("rotate", False))
             self.audio_ok = hello.get("audio") in ("on", "off")
@@ -1763,7 +1312,7 @@ class ClientSession:
                 threading.Thread(target=self.set_audio, args=(True,), daemon=True).start()
             self.last_rx = time.monotonic()   # pairing may have taken a while
             threading.Thread(target=self._watchdog, daemon=True).start()
-            if self.args.stats or EVENTS:
+            if self.args.stats or protocol.EVENTS:
                 threading.Thread(target=self._stats_loop, daemon=True).start()
             self._input_loop(rest)
         except Exception as e:  # noqa: BLE001
@@ -1777,16 +1326,8 @@ class ClientSession:
             self.close()
 
     def close(self):
-        if not self.alive:
+        if not self._close_transport():
             return
-        self.alive = False
-        with self.cv:
-            self.cv.notify_all()
-        try:
-            self.sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        self.sock.close()
         with self.pipe_lock:
             p, self.pipeline = self.pipeline, None
         self._release_keys()          # before the monitor (and its input session) goes
@@ -1981,38 +1522,6 @@ def broadcast_addresses():
     return out
 
 
-def discovery_loop(port, stop):
-    """Answer probes and announce ourselves; the phone listens on DISCOVERY_PORT."""
-    name = computer_name()
-    beacon = f"{MAGIC} {port} {name}".encode()
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    s.bind(("", DISCOVERY_PORT))
-    s.settimeout(1.0)
-    last = 0.0
-    while not stop.is_set():
-        now = time.time()
-        if now - last > 1.5:
-            last = now
-            for b in broadcast_addresses():
-                try:
-                    s.sendto(beacon, (b, DISCOVERY_PORT))
-                except OSError:
-                    pass
-        try:
-            data, addr = s.recvfrom(512)
-        except socket.timeout:
-            continue
-        except OSError:
-            continue
-        if data.startswith(f"{MAGIC}?".encode()):
-            try:
-                s.sendto(beacon, addr)
-            except OSError:
-                pass
-
-
 # --------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description="ExtendX host: Android device as extended monitor")
@@ -2044,9 +1553,8 @@ def main():
     ap.add_argument("--events", action="store_true",
                     help="machine-readable status on stdout and commands on stdin (desktop app)")
     args = ap.parse_args()
-    _NAME["value"] = args.name.strip()[:64]
-    global EVENTS
-    EVENTS = args.events
+    protocol.HOST_NAME = args.name.strip()[:64]
+    protocol.EVENTS = args.events
 
     Gst.init(None)
     if args.list_encoders:
@@ -2059,7 +1567,7 @@ def main():
     mutter = Mutter()
     loop = GLib.MainLoop()
     stop = threading.Event()
-    threading.Thread(target=discovery_loop, args=(args.port, stop), daemon=True).start()
+    threading.Thread(target=discovery_loop, args=(args.port, stop, broadcast_addresses), daemon=True).start()
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -2119,8 +1627,10 @@ def main():
             cmd = line.strip()
             if cmd == "disconnect" and current["s"] is not None:
                 current["s"].close()
-            elif cmd == "deny" and _pairing_session is not None:
-                _pairing_session.close()
+            elif cmd == "deny":
+                pending = protocol._pairing_session
+                if pending is not None:
+                    pending.close()
             elif cmd.startswith("usb_allow ") and usb is not None:
                 usb.allow(cmd.split(" ", 1)[1])
             elif cmd.startswith("usb_ignore ") and usb is not None:
@@ -2138,7 +1648,7 @@ def main():
     import signal
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: GLib.idle_add(quit_))
-    if EVENTS:
+    if protocol.EVENTS:
         threading.Thread(target=command_loop, daemon=True).start()
     loop.run()
     srv.close()

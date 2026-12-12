@@ -19,13 +19,40 @@ jobs:
       - name: Build helpers
         run: host/capture/build.sh
       - name: Check Python
-        run: python3 -m py_compile host/extendx_host.py host/extendx_app.py
+        run: python3 -m py_compile host/extendx_protocol.py host/extendx_host.py host/extendx_app.py
       - name: Build .deb
         run: packaging/build-deb.sh
       - uses: actions/upload-artifact@v4
         with:
           name: extendx-deb
           path: dist/*.deb
+
+  windows:
+    name: Windows host + installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r host/requirements-windows.txt
+      - run: python -m unittest discover -s host -p "test_windows.py"
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Build installer
+        run: python packaging/windows/build.py
+      - name: Test install, update and uninstall
+        shell: pwsh
+        run: ./packaging/windows/test-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extendx-windows-installer
+          path: dist/ExtendX-Setup-*.exe
+          if-no-files-found: error
 
   android:
     name: Android app

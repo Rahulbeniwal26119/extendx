@@ -181,10 +181,10 @@ class MainActivity : Activity() {
         col.addView(sectionTitle("How to connect"))
         val steps = card()
         steps.addView(step(1, "Open ExtendX on your computer",
-            "Install ExtendX on Ubuntu or Debian (GNOME), then open it from the app menu."))
+            "Open ExtendX from the app menu on GNOME, or run the Windows host to mirror your primary screen."))
         val step2 = step(2, "Connect both devices",
-            "Plug in a USB cable for the smoothest picture, or use the same Wi-Fi. " +
-                "No USB debugging needed.")
+            "Use the same Wi-Fi or turn on USB tethering. On GNOME you can also connect " +
+                "directly with a USB data cable.")
         val step2Body = step2.getChildAt(1) as LinearLayout
         wifiStatus = text("", 14f, MUTED).apply { setPadding(0, dp(8), 0, 0) }
         usbStatus = text("", 14f, MUTED).apply { setPadding(0, dp(2), 0, dp(10)) }
@@ -200,7 +200,7 @@ class MainActivity : Activity() {
         col.addView(steps)
 
         // --- one-time setup so plugging in the cable is all it takes
-        col.addView(sectionTitle("Plug in and go (one-time setup)"))
+        col.addView(sectionTitle("Plug in and go (GNOME)"))
         val plug = card()
         plug.addView(text("After this, plugging in the cable is all it takes: the display starts by itself. " +
             "No tethering, no Developer options, no USB debugging.", 15f, MUTED).apply { setPadding(0, 0, 0, dp(6)) })

@@ -25,9 +25,54 @@ keeping the monitor's aspect ratio, and scales cursor updates to match. Touches 
 to the monitor's own pixels. The Android app can switch modes on a live connection; the host
 restarts the stream and sends a new size.
 
+On Windows, [the console host](../host/extendx_windows.py) reads each monitor's physical
+pixel bounds from Win32 through [extendx_display.py](../host/extendx_display.py), which also
+sets resolutions and maps monitors to DXGI outputs. FFmpeg uses Desktop Duplication
+(`ddagrab`) when the chosen monitor is an output of DXGI adapter 0, because `ddagrab` counts
+outputs within that adapter and ignores a request for another one. Otherwise, or if
+Duplication fails, `gdigrab` captures the monitor's rectangle, using negative offsets for a
+monitor left of or above the primary one. When the client supports the cursor overlay and Windows
+provides pointer metadata, [extendx_cursor.py](../host/extendx_cursor.py) sends
+position and shape changes separately. Otherwise FFmpeg includes the pointer.
+The default CPU path uses bicubic scaling and x264 High Profile without B-frames.
+It keeps three repeats after motion to refine text, then skips most duplicates.
+Keyframe intervals count encoded pictures so a still screen keeps its quality.
+NVENC is optional. FFmpeg reports each packet's size and
+keyframe flag before writing the bytes, so the host can forward a complete frame
+immediately. Resizing or changing frame rate restarts the FFmpeg process and keeps
+the encrypted session open. Taps and drags can optionally drive the mouse.
+
+Windows USB tethering uses the same encrypted TCP connection as Wi-Fi. The host
+matches the local IPv4 interface to its USB RNDIS or NCM driver. On a tethered
+connection it lowers the x264 CRF from 19 to 15 and raises the peak bitrate
+limit to 40 Mbit/s at 60 FPS or 64 Mbit/s at 120 FPS. In `--usb` mode it binds
+both TCP and UDP to the tether address, sends discovery beacons to the subnet
+broadcast and the tablet's DHCP address, and waits for a new address on unplug.
+
+Windows has no API that creates a monitor, so extending relies on an indirect display
+driver (IddCx) that the user installs. Such a driver appears as a display adapter with no
+graphics hardware behind it. These enumerate in several ways and share no common prefix: as
+a root device (`ROOT\`), or as a child of the driver's own virtual bus, which reports a bare
+`VID_` hardware ID. ExtendX recognises the hardware instead, treating any adapter that is
+not `PCI\` or `ACPI\` as virtual, and claims the first attached, non-primary monitor on one,
+preferring a driver whose only purpose is adding a display over an adapter that might belong
+to a dock or to another screen-sharing app. It picks the listed mode closest in shape to the
+device's panel, applies it with `ChangeDisplaySettingsEx`, and streams those pixels
+unscaled, so the device shows native resolution rather than a fitted picture. The previous
+mode is restored when the device disconnects, and the user's real displays are never
+touched. A virtual display is its own DXGI adapter, which keeps extending on `gdigrab`.
+Mode switches reselect the display and restart FFmpeg on the live connection.
+
+Both hosts use [extendx_protocol.py](../host/extendx_protocol.py) for LAN discovery,
+pairing, encrypted records, frame acknowledgements and bounded video queues. Windows
+requires local approval before showing a new device's PIN, and advertises
+`["extend", "mirror"]` in the stream header only when a virtual display is available,
+`["mirror"]` otherwise. The optional `touch` field defaults to enabled
+for compatibility with previous hosts.
+
 | Path | Purpose |
 | --- | --- |
-| [`host/`](../host/) | Python host, GTK4/libadwaita app, and native capture/USB helpers |
+| [`host/`](../host/) | Shared protocol, Windows display control, Windows and GNOME hosts, Linux desktop app and native helpers |
 | [`android/`](../android/) | Android app and Gradle wrapper |
 | [`packaging/`](../packaging/) | Debian package, desktop entry, service, and udev rule |
 | [`docs/`](./) | Signing, releases, and screenshots |

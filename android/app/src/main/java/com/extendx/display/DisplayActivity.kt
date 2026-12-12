@@ -351,7 +351,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
                 val o = keys[which]
                 prefs.edit().putString(PREF_ORIENT, o).apply()
                 applyOrientation()
-                if (o == "portrait" && !c.canRotate) {
+                if (o == "portrait" && !c.canRotate && !c.mirroring) {
                     // An older ExtendX on the computer always makes a landscape display.
                     AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                         .setTitle("Portrait needs an update on the computer")
@@ -414,10 +414,12 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             c.mirroring -> "Mirror screen"
             else -> "Extend display"
         }
-        actions += "Mode:  $modeName  ›" to { showModeMenu() }
+        if (c.canExtend) actions += "Mode:  $modeName  ›" to { showModeMenu() }
         actions += "Resolution:  ${c.streamW} × ${c.streamH}  ›" to { showResolutionMenu() }
         actions += "Orientation:  ${orientationLabel(orientation())}  ›" to { showOrientationMenu() }
-        actions += "Sound:  ${if (c.soundHere) "This device" else "Computer"}  ›" to { showSoundMenu() }
+        if (c.canAudio || c.canExtend) {
+            actions += "Sound:  ${if (c.soundHere) "This device" else "Computer"}  ›" to { showSoundMenu() }
+        }
         actions += "Frame rate:  ${chosenFps()} fps  ›" to { showFrameRateMenu() }
         if (c.keysEnabled) {
             actions += "Shortcut bar:  ${barSideLabel(barSide())}  ›" to { showShortcutBarMenu() }
@@ -428,7 +430,11 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         }
         actions += "Disconnect" to { finish() }
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("ExtendX settings")
+            .setTitle(when {
+                !c.canExtend && !c.touchEnabled -> "Mirror screen · View only"
+                !c.canExtend -> "Mirror screen"
+                else -> "ExtendX settings"
+            })
             .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
             .show()
     }
@@ -466,6 +472,16 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
                         .setMessage("The ExtendX running on the computer can't mirror. Update it, or quit " +
                             "and reopen it if you just updated, then connect again. This device will " +
                             "mirror from then on.")
+                        .setPositiveButton("OK", null)
+                        .show()
+                } else if (!mirror && !c.canExtend) {
+                    // Windows needs a virtual display driver before it can add a screen.
+                    // Without this the request would go unanswered and we'd wait forever.
+                    AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("A separate screen isn't available")
+                        .setMessage("The computer can only mirror its own screen. On Windows, extending " +
+                            "needs a virtual display driver: see \"Extend on Windows\" in the ExtendX " +
+                            "README. This device keeps mirroring for now.")
                         .setPositiveButton("OK", null)
                         .show()
                 } else if (mirror != c.mirroring || c.windowShown) {
@@ -847,6 +863,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
 
     private fun onSurfaceTouch(v: View, e: MotionEvent) {
         val c = client ?: return
+        if (!c.touchEnabled) return
         val vw = v.width.toFloat().coerceAtLeast(1f)
         val vh = v.height.toFloat().coerceAtLeast(1f)
         val pen = c.penEnabled

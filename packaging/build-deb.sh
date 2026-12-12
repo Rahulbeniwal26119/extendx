@@ -14,6 +14,7 @@ rm -rf "$STAGE"; mkdir -p "$ROOT/dist"
 
 install -Dm755 "$ROOT/packaging/linux/extendx"          "$STAGE/usr/bin/extendx"
 install -Dm644 "$ROOT/host/extendx_host.py"             "$STAGE/usr/lib/extendx/extendx_host.py"
+install -Dm644 "$ROOT/host/extendx_protocol.py"         "$STAGE/usr/lib/extendx/extendx_protocol.py"
 install -Dm644 "$ROOT/host/extendx_app.py"              "$STAGE/usr/lib/extendx/extendx_app.py"
 install -Dm644 "$ROOT/VERSION"                          "$STAGE/usr/lib/extendx/VERSION"
 install -Dm755 "$ROOT/host/capture/extendx-capture"     "$STAGE/usr/lib/extendx/capture/extendx-capture"

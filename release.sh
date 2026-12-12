@@ -92,7 +92,9 @@ publish)
     trap 'rm -rf "$publish_dir"' EXIT
     trap 'exit 1' HUP INT TERM
     gh release download "$TAG" --pattern "extendx_${VERSION}_*.deb" --dir "$publish_dir"
-    (cd "$publish_dir" && sha256sum "extendx_${VERSION}"_*.deb) > dist/SHA256SUMS
+    gh release download "$TAG" --pattern "ExtendX-Setup-$VERSION.exe" --dir "$publish_dir"
+    (cd "$publish_dir" && sha256sum "extendx_${VERSION}"_*.deb "ExtendX-Setup-$VERSION.exe") \
+        > dist/SHA256SUMS
     (cd dist && sha256sum "ExtendX-$VERSION.apk") >> dist/SHA256SUMS
     gh release upload "$TAG" "$APK" dist/SHA256SUMS --clobber
     gh release edit "$TAG" --draft=false
