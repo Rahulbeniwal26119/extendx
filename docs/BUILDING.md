@@ -84,8 +84,8 @@ and `--fps` (10–144, default 120).
 
 If discovery fails, connect by IP and check inbound TCP 7860 and UDP 7861 on the private
 network. Run the host from the unlocked interactive desktop. Reconnect after changing the
-captured display's resolution yourself. The existing 0.4.0 Android app may offer GNOME-only
-settings while connected: leave sound on the PC. The updated app hides settings the host
+captured display's resolution yourself. The 0.4.0 Android app may offer GNOME-only
+settings while connected: leave sound on the PC. The 0.5.0 app hides settings the host
 does not advertise, including **Extend display** when no virtual display is available.
 
 A mirrored picture can only carry the pixels the captured display has, so on a device whose

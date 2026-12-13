@@ -17,7 +17,7 @@ Drag windows onto a separate screen, control it by touch, and keep your setup lo
 ![Android 7 or newer](https://img.shields.io/badge/Android-7.0%2B-3ddc84)
 [![License: GPL v3 or later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 
-[**Download Windows v0.1.0**](https://github.com/Rahulbeniwal26119/extendx/releases#release-windows-v0.1.0) · [**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/extendx_0.4.0_amd64.deb) · [**All releases**](https://github.com/Rahulbeniwal26119/extendx/releases)
+[**Download Windows v0.1.0**](https://github.com/Rahulbeniwal26119/extendx/releases#release-windows-v0.1.0) · [**Download Android APK**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-0.5.0.apk) · [**Download Linux .deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/extendx_0.5.0_amd64.deb) · [**All releases**](https://github.com/Rahulbeniwal26119/extendx/releases)
 
 <img src="docs/screenshots/hero.png" width="100%" alt="ExtendX desktop app alongside an Android tablet used as a second Linux monitor">
 
@@ -76,7 +76,7 @@ not offer the same override. Keep those protections enabled and use the
 a signed installer. See the [Windows setup guide](docs/WINDOWS.md) for details.
 
 The Windows host sends a display and its cursor to the
-[Android 0.4.0 app](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk).
+[Android 0.5.0 app](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-0.5.0.apk).
 It encodes video on the CPU by default and works without a dedicated graphics card.
 **Mirroring** works out of the box. **Extending** onto a separate screen also works, once a
 virtual display driver is installed: see [Extend on Windows](#extend-on-windows).
@@ -98,6 +98,7 @@ the Linux host:
 | Android keyboard shortcut bar | Available | Not available yet. |
 | Rotate the extended display with device orientation | Automatic | Automatic rotation is not available yet. |
 | Restore windows to the tablet after reconnecting | Available with GNOME Helper | Not available yet. |
+| Show your device's screen in a window on the computer | Available | Not available yet. |
 
 #### Connect from Android
 
@@ -189,20 +190,20 @@ supported yet; [compatibility reports](https://github.com/Rahulbeniwal26119/exte
 
 | Install on | Current download |
 | --- | --- |
-| Android phone or tablet | [**ExtendX-0.4.0.apk**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk) |
+| Android phone or tablet | [**ExtendX-0.5.0.apk**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-0.5.0.apk) |
 | Windows 10/11 x64 computer | [**ExtendX-Setup-0.1.0.exe**](https://github.com/Rahulbeniwal26119/extendx/releases/download/windows-v0.1.0/ExtendX-Setup-0.1.0.exe) (unsigned; [setup guide](docs/WINDOWS.md)) |
-| Linux computer | [**extendx_0.4.0_amd64.deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/extendx_0.4.0_amd64.deb) |
+| Linux computer | [**extendx_0.5.0_amd64.deb**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/extendx_0.5.0_amd64.deb) |
 | Windows file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/windows-v0.1.0/SHA256SUMS) |
-| Android/Linux file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/SHA256SUMS) |
+| Android/Linux file integrity | [**SHA256SUMS**](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/SHA256SUMS) |
 
 Windows has its own version: [v0.1.0](https://github.com/Rahulbeniwal26119/extendx/releases/tag/windows-v0.1.0).
-The published Android and Linux packages remain at v0.4.0; their files and checksums
-are in the [v0.4.0 release](https://github.com/Rahulbeniwal26119/extendx/releases/tag/v0.4.0).
+Android and Linux share one version, now v0.5.0; their files and checksums are in the
+[v0.5.0 release](https://github.com/Rahulbeniwal26119/extendx/releases/tag/v0.5.0).
 
 Install the Linux package:
 
 ```bash
-sudo apt install ./extendx_0.4.0_amd64.deb
+sudo apt install ./extendx_0.5.0_amd64.deb
 sudo apt install gstreamer1.0-gtk4 gstreamer1.0-libav   # for showing your device here
 ```
 

@@ -5,7 +5,7 @@ The Windows installer is **not yet digitally signed**. Code signing verifies a p
 identity and is separate from the project's software license.
 
 Windows is versioned separately in `packaging/windows/VERSION`. Its first release is
-v0.1.0; the published Android and Linux packages remain v0.4.0.
+v0.1.0; the Android and Linux packages are at v0.5.0.
 
 ## Install the Windows preview
 
@@ -15,9 +15,10 @@ v0.1.0; the published Android and Linux packages remain v0.4.0.
 2. Run the installer. It installs only for your Windows account, normally in
    `%LOCALAPPDATA%\Programs\ExtendX`, without an Administrator prompt. Open **ExtendX** from
    the Start menu afterward. You can remove it in **Settings → Apps**.
-3. Install the existing signed
-   [Android v0.4.0 companion app](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.4.0/ExtendX-0.4.0.apk)
-   on your phone or tablet. The Windows v0.1.0 release does not require a new Android APK.
+3. Install the signed
+   [Android v0.5.0 companion app](https://github.com/Rahulbeniwal26119/extendx/releases/download/v0.5.0/ExtendX-0.5.0.apk)
+   on your phone or tablet. It hides options the Windows host doesn't offer. The v0.4.0
+   app also works, but may show settings that need GNOME.
 
 ### If Windows blocks the installer
 
@@ -68,8 +69,8 @@ driver. Then choose **Extend** on Android. The driver installation is separate f
 per-user app installation. See [Extend on Windows](../README.md#extend-on-windows).
 
 Direct USB accessory mode, audio forwarding, one-window mode and pressure-sensitive pen
-input are currently GNOME features. With the v0.4.0 Android app on Windows, leave sound on
-the PC and use Mirror or Extend with a configured virtual display.
+input are currently GNOME features. The v0.5.0 Android app hides them on Windows; with
+v0.4.0, leave sound on the PC and use Mirror or Extend with a configured virtual display.
 
 ## Run from source
 
