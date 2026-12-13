@@ -278,11 +278,13 @@ computer's mouse and keyboard control it.
 1. On the device, open ExtendX, choose **Show this device on the computer** under
    **Display mode**, and tap your computer.
 2. Android asks to start recording or casting. Choose the entire screen (or one app) and
-   tap **Start**. The window opens on the computer.
+   tap **Start**. The window opens on the computer. (To skip this question, see
+   [Set up the device with adb](#set-up-the-device-with-adb).)
 3. To use the mouse and keyboard, turn on **ExtendX: control from the computer** once in the
    device's **Settings → Accessibility** (ExtendX's sharing screen has a button for it).
    Android may say the setting is restricted, because ExtendX didn't come from an app store:
    open **App info**, tap **⋮**, choose **Allow restricted settings**, and try again.
+   You can also turn it on [with adb](#set-up-the-device-with-adb).
 
 In the window: click to tap, drag to swipe, hold for a long press, and scroll with the wheel.
 Right-click is Back and middle-click is Home; the buttons at the top do Back, Home and recent
@@ -309,6 +311,37 @@ sudo apt install gstreamer1.0-gtk4 gstreamer1.0-libav
 Without `gstreamer1.0-libav`, and without a hardware H.264 decoder that GStreamer can use,
 the device falls back to a simpler H.264 profile that looks softer at the same bitrate.
 Without `gstreamer1.0-gtk4`, the window converts every frame on the processor.
+
+#### Set up the device with adb
+
+If USB debugging is on, you can set the device up from the computer instead of tapping
+through its settings. Install adb (`sudo apt install adb`), connect the device with a cable,
+and run what you need:
+
+```bash
+# Share the screen without Android asking each time, and keep showing it after the
+# device locks (Android 14 and newer stop screen sharing on lock otherwise)
+adb shell appops set com.extendx.display PROJECT_MEDIA allow
+
+# Allow the notification and the sound without asking
+adb shell pm grant com.extendx.display android.permission.POST_NOTIFICATIONS
+adb shell pm grant com.extendx.display android.permission.RECORD_AUDIO
+
+# Turn on control from the computer (mouse and keyboard)
+adb shell settings get secure enabled_accessibility_services
+adb shell settings put secure enabled_accessibility_services com.extendx.display/.ControlService
+adb shell settings put secure accessibility_enabled 1
+```
+
+The first command lets ExtendX start sharing the screen without asking you. ExtendX only
+shares when you choose **Show this device on the computer**, but use it only on a device you
+trust it on. To undo it, run `adb shell appops set com.extendx.display PROJECT_MEDIA default`.
+
+The control setting holds every accessibility service that is turned on. If the `get` line
+prints anything other than `null`, put that list, a colon, then
+`com.extendx.display/.ControlService` in the `put` line, or turn the setting on in
+**Settings → Accessibility** instead. Otherwise your other accessibility services are turned
+off. Uninstalling ExtendX forgets all of these settings.
 
 ## Screenshots
 
@@ -377,7 +410,9 @@ keeps drawing takes system-level access that Android doesn't give apps.
 stop every screen capture when that happens. ExtendX keeps the connection and the window
 open, and the window says the device is locked. Turn the device on and unlock it: ExtendX
 asks to share again (Android asks every time), tap **Start**, and it carries on in the same
-window. After 10 minutes locked, it ends.
+window. After 10 minutes locked, it ends. If you [allowed it with adb](#set-up-the-device-with-adb),
+sharing doesn't stop when the device locks, and the window shows the device again as soon as
+it turns on.
 
 **Can it run without internet?** Yes. USB works directly; Wi-Fi uses your local network.
 Neither connection requires an account or cloud service.
