@@ -165,7 +165,7 @@ the encrypted connection on loopback without capturing your screen.
 sudo apt install gcc pkg-config libpipewire-0.3-dev libgstreamer1.0-dev \
     libgstreamer-plugins-base1.0-dev python3-gi python3-cryptography gir1.2-gstreamer-1.0 \
     gir1.2-gtk-4.0 gir1.2-adw-1 gstreamer1.0-plugins-good \
-    gstreamer1.0-plugins-ugly gstreamer1.0-pipewire
+    gstreamer1.0-plugins-ugly gstreamer1.0-pipewire gstreamer1.0-gtk4 gstreamer1.0-libav
 host/capture/build.sh
 /usr/bin/python3 host/extendx_app.py
 ```

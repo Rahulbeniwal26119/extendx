@@ -2,9 +2,41 @@
 
 ## Unreleased
 
-Android source now respects the Windows host's supported modes and view-only input, hides
-unavailable GNOME options, and explains unsupported extension requests. These compatibility
-changes await a future signed Android release; the published Android app remains v0.4.0.
+### New
+
+- **Show your phone or tablet on the computer (Ubuntu only).** The other way round: your device's screen
+  opens in a window on the computer, with its sound. On the device, choose **Show this
+  device on the computer** on the start screen and tap your computer, then allow Android to
+  share the screen (the whole screen, or one app). The window turns when you turn the
+  device. Close the window, or tap **Stop** in the device's notification, to end it.
+  Same pairing, USB cable or Wi-Fi, and encryption as a display. Update both apps.
+- **Use it with the computer's mouse and keyboard.** Click to tap, drag to swipe, hold for a
+  long press, scroll with the wheel or touchpad, right-click for Back and middle-click for
+  Home. The window's buttons do Back, Home and recent apps, and its menu opens
+  notifications, quick settings, the power menu and the lock screen. Typing goes into the
+  text field in focus; Ctrl+A, Ctrl+C, Ctrl+V and Ctrl+X work there. Turn this on once on
+  the device in **Settings → Accessibility → ExtendX: control from the computer**. Without
+  it, the window is view-only.
+- **A sharp picture.** The device sends its screen at its full resolution (up to 4K), with
+  H.264 High profile when the computer can play it, at up to 40 Mbit/s over USB and
+  20 Mbit/s over Wi-Fi. For the smoothest window, also install `gstreamer1.0-gtk4` and
+  `gstreamer1.0-libav`.
+- **Immersive full screen.** F11 shows only the device's screen: no title bar or buttons,
+  and the pointer hides when it rests.
+- **The device's screen stays on while it's shown,** and **Darken the Device's Screen** in
+  the window's menu turns it down to its dimmest to save battery. If the screen is turned
+  off anyway, the window says so.
+- **A tidier start screen on Android.** The display modes have icons and a clear check
+  mark, computers show a USB or Wi-Fi icon, and the help sections fold away under
+  **Help and tips** ("How to connect" stays open until the device has paired once).
+- **The desktop app shows a device that's showing its screen here:** its size, link and
+  frame rate, with **Stop Showing** to close just that window.
+- **Carry on after locking.** Android stops screen captures when the device locks. ExtendX
+  now keeps the connection and the window: unlock the device, tap **Start**, and it carries
+  on in the same window, with no reconnecting or PIN.
+- **The Android app works with the Windows host.** It offers only the modes the Windows
+  host supports, stays view-only when the host doesn't take touch, hides options that
+  need GNOME, and explains why a request to extend was turned down.
 
 ## Windows 0.1.0
 

@@ -19,7 +19,7 @@ jobs:
       - name: Build helpers
         run: host/capture/build.sh
       - name: Check Python
-        run: python3 -m py_compile host/extendx_protocol.py host/extendx_host.py host/extendx_app.py
+        run: python3 -m py_compile host/extendx_protocol.py host/extendx_host.py host/extendx_app.py host/extendx_viewer.py
       - name: Build .deb
         run: packaging/build-deb.sh
       - uses: actions/upload-artifact@v4

@@ -8,19 +8,25 @@ in a decorative frame.
 
 ## Desktop
 
-| Waiting for a device | Connected |
-| --- | --- |
-| ![Waiting](desktop-waiting.png) | ![Connected](desktop-connected.png) |
+| Waiting for a device | Connected | Showing a device (Ubuntu) |
+| --- | --- | --- |
+| ![Waiting](desktop-waiting.png) | ![Connected](desktop-connected.png) | ![Showing My Tablet](desktop-sharing.png) |
 
 | Pairing PIN | USB approval |
 | --- | --- |
 | ![PIN shown on the computer](desktop-pin.png) | ![Approve a USB display](desktop-usb-prompt.png) |
 
+Showing a device on the computer (Ubuntu only): the ExtendX viewer window, playing a capture
+of a Lenovo Tab (TB373FU) home screen at its full 2944 × 1840 resolution. The device is
+labelled **My Tablet**; the window was rendered in GNOME and given a drop shadow.
+
+![A tablet's screen in a window on the computer](desktop-device-window.webp)
+
 ## Android
 
-| Computer list | Connection instructions |
+| Start screen | Connection instructions |
 | --- | --- |
-| ![USB and Wi-Fi connection options](android-start.png) | ![Android setup instructions](android-setup.png) |
+| ![Display modes and the computer on the USB cable](android-start.png) | ![Android setup instructions](android-setup.png) |
 
 <img src="android-pin.png" width="350" alt="Six-digit PIN keypad for My Laptop">
 

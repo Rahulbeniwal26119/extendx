@@ -278,6 +278,12 @@ class MainWindow(Adw.ApplicationWindow):
         self.disc_btn.add_css_class("pill")
         self.disc_btn.connect("clicked", lambda *_: app.host.send("disconnect"))
         buttons.append(self.disc_btn)
+        # While a device shows its screen here: end just that (ExtendX keeps waiting).
+        self.share_btn = Gtk.Button(label="Stop Showing")
+        self.share_btn.add_css_class("pill")
+        self.share_btn.add_css_class("destructive-action")
+        self.share_btn.connect("clicked", lambda *_: app.host.send("stop_share"))
+        buttons.append(self.share_btn)
         hero.append(buttons)
         self.display_btn = Gtk.Button(label="Arrange Displays…", halign=Gtk.Align.CENTER)
         self.display_btn.add_css_class("flat")
@@ -288,7 +294,7 @@ class MainWindow(Adw.ApplicationWindow):
         # --- how to connect
         self.conn_group = Adw.PreferencesGroup(
             title="Connect Your Device",
-            description="Plug the device in with a USB cable for the smoothest picture: ExtendX "
+            description="Plug the device in with a USB cable for the sharpest picture: ExtendX "
                         "asks once, then it connects by itself. Over Wi-Fi, the app finds this "
                         "computer on its own; if it doesn't, type one of these addresses in it.")
         self.addr_rows = []
@@ -461,20 +467,23 @@ class MainWindow(Adw.ApplicationWindow):
         Gdk.Display.get_default().get_clipboard().set(text)
         self.toast(f"Copied {text}")
 
-    def show_state(self, state, title, subtitle="", stats=""):
+    def show_state(self, state, title, subtitle="", stats="", sharing=False):
         self.title.set_label(title)
         self.subtitle.set_label(subtitle)
         self.subtitle.set_visible(bool(subtitle))
         self.stats.set_label(stats)
         self.stats.set_visible(bool(stats))
-        self.spinner.set_visible(state in ("starting", "waiting"))
+        self.spinner.set_visible(state in ("starting", "waiting") and not sharing)
         self.icon.set_opacity(0.45 if state in ("off", "error") else 1.0)
         on = state in ("starting", "waiting", "connected")
         self.main_btn.set_label("Stop" if on else "Start")
         for c in ("suggested-action", "destructive-action"):
             self.main_btn.remove_css_class(c)
         self.main_btn.add_css_class("destructive-action" if on else "suggested-action")
+        # Sharing: "Stop Showing" ends the device's window; "Stop" would end ExtendX itself.
+        self.main_btn.set_visible(not sharing)
         self.disc_btn.set_visible(state == "connected")
+        self.share_btn.set_visible(sharing)
         self.display_btn.set_visible(state == "connected")
 
 
@@ -491,6 +500,7 @@ class ExtendXApp(Adw.Application):
         self.host = HostProcess(self.on_event, self.on_log, self.on_exit)
         self.state = "off"
         self.device = None          # dict from the "connecting" event
+        self.shared = None          # a device showing its screen here ("share_started" event)
         self.pending_restart = False
         self.stopping = False
         self.pair_dialog = None
@@ -628,6 +638,20 @@ class ExtendXApp(Adw.Application):
                 if self.pending_restart:
                     self.pending_restart = False
                     self.restart_if_idle()
+        elif kind == "share_started":
+            self.shared = dict(ev)
+            self.render()
+            name = ev.get("name", "A device")
+            self.win.toast(f"Showing {name}'s screen in a window")
+        elif kind in ("share_resized", "share_stats"):
+            if self.shared is not None:
+                self.shared.update({k: v for k, v in ev.items() if k != "event"})
+                self.render()
+        elif kind == "share_ended":
+            if self.shared and ev.get("address") == self.shared.get("address"):
+                self.shared = None
+                self.render()
+                self.win.toast(f"{ev.get('name') or 'The device'} stopped showing its screen")
         elif kind == "pair_request":
             self.show_pin(ev)
         elif kind == "usb_device":
@@ -656,6 +680,7 @@ class ExtendXApp(Adw.Application):
             return False    # an older process we already replaced
         self.host.proc = None
         self.device = None
+        self.shared = None
         if self.stopping or rc == 0:
             if self.state != "error":
                 self.set_state("off")
@@ -682,12 +707,27 @@ class ExtendXApp(Adw.Application):
             return
         s = self.state
         if s == "off":
-            w.show_state(s, "ExtendX Is Off", "Start it to use a phone or tablet as a second screen.")
+            w.show_state(s, "ExtendX Is Off", "Start it to use a phone or tablet as a second screen, "
+                                              "or to show its screen here.")
         elif s == "starting":
             w.show_state(s, "Starting…")
+        elif s == "waiting" and self.shared:
+            d = self.shared
+            link = "USB cable" if d.get("link") == "usb" else self.device_link(d.get("address", ""))
+            parts = []
+            if d.get("width"):
+                parts.append(f"{d['width']} × {d['height']}")
+            if d.get("profile"):
+                parts.append(f"H.264 {d['profile']}")
+            parts.append(f"via {link}")
+            stats = f"{d['fps']} fps  ·  {d.get('mbit', 0)} Mbit/s" if "fps" in d else ""
+            w.show_state(s, f"Showing {d.get('name', 'a device')}",
+                         "  ·  ".join(parts) + "\nIts screen is in a window on this computer.",
+                         stats, sharing=True)
         elif s == "waiting":
             w.show_state(s, "Ready for Your Device",
-                         "Open the ExtendX app on your phone or tablet and tap this computer.")
+                         "Open the ExtendX app on your phone or tablet and tap this computer, to use "
+                         "it as a second screen or to show its screen here.")
         elif s == "connected" and self.device:
             d = self.device
             link = "USB cable" if d.get("link") == "usb" else self.device_link(d.get("address", ""))

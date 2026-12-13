@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="control_label">ExtendX: control from the computer</string>
+    <string name="control_description">While you show this screen on a computer with ExtendX, its mouse and keyboard can tap, swipe, scroll and type here. Click to tap, drag to swipe, right-click for Back, middle-click for Home.\n\nExtendX does this only while you are showing this screen, and only for the computer you chose. It reads nothing on the screen except the text field you type into.</string>
+</resources>

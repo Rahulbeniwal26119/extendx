@@ -42,6 +42,12 @@ class MainActivity : Activity() {
         const val GOOD = 0xFF34D399.toInt()
         const val WARN = 0xFFFBBF24.toInt()
 
+        const val MODE_EXTEND = "extend"
+        const val MODE_MIRROR = "mirror"
+        const val MODE_SHARE = "share"
+        private const val FOLD_OPEN = "fold_open"
+        private const val FOLD_CLOSED = "fold_closed"
+
         const val HOST_TIMEOUT_MS = 8_000L   // forget a computer that stops announcing itself
         const val HELP_AFTER_MS = 6_000L     // show troubleshooting if nothing is found
     }
@@ -74,7 +80,8 @@ class MainActivity : Activity() {
     private var usbCard: View? = null
     private lateinit var autoRow: LinearLayout
     private lateinit var autoText: TextView
-    private val modeTiles = mutableListOf<Pair<Boolean, LinearLayout>>()   // (mirror?, tile)
+    private class ModeTile(val mode: String, val view: LinearLayout, val badge: ImageView, val check: TextView)
+    private val modeTiles = mutableListOf<ModeTile>()
 
     private val tick = object : Runnable {
         override fun run() {
@@ -105,19 +112,24 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(dp(64), dp(64)).apply { rightMargin = dp(16) })
         val heroText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         heroText.addView(text("ExtendX", 30f, TEXT, bold = true))
-        heroText.addView(text("Use this screen as a second monitor for your computer, or mirror it. " +
-            "Touch and pen work too.", 16f, MUTED))
+        heroText.addView(text("A second monitor for your computer, or this screen in a window on it.",
+            16f, MUTED))
         hero.addView(heroText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         col.addView(hero)
 
         // --- extend or mirror (remembered; also in the ⚙ menu while connected)
         col.addView(sectionTitle("Display mode"))
         val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        modes.addView(modeTile(false, "🖥  Extend", "A separate screen. Drag windows onto it."),
-            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
-        modes.addView(modeTile(true, "🪞  Mirror", "Same picture as the computer's screen."),
-            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        modes.addView(modeTile(MODE_EXTEND, R.drawable.ic_mode_extend, "Extend",
+            "A separate screen. Drag windows onto it."),
+            LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { rightMargin = dp(6) })
+        modes.addView(modeTile(MODE_MIRROR, R.drawable.ic_mode_mirror, "Mirror",
+            "The same picture as the computer's screen."),
+            LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { leftMargin = dp(6) })
         col.addView(modes)
+        col.addView(modeTile(MODE_SHARE, R.drawable.ic_mode_share, "Show this device on the computer",
+            "This screen in a window there, used with the computer's mouse and keyboard."),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
         paintModeTiles()
 
         // --- computers found
@@ -177,8 +189,10 @@ class MainActivity : Activity() {
         }
         col.addView(helpCard)
 
-        // --- how to connect
-        col.addView(sectionTitle("How to connect"))
+        // --- help, folded away (open "How to connect" until this device has paired once)
+        col.addView(sectionTitle("Help and tips"))
+        col.addView(foldTitle("How to connect", "Open ExtendX on the computer, then plug in or use Wi-Fi",
+            open = !pairedBefore()))
         val steps = card()
         steps.addView(step(1, "Open ExtendX on your computer",
             "Open ExtendX from the app menu on GNOME, or run the Windows host to mirror your primary screen."))
@@ -200,7 +214,7 @@ class MainActivity : Activity() {
         col.addView(steps)
 
         // --- one-time setup so plugging in the cable is all it takes
-        col.addView(sectionTitle("Plug in and go (GNOME)"))
+        col.addView(foldTitle("Plug in and go (GNOME)", "One-time setup: then the cable is all it takes"))
         val plug = card()
         plug.addView(text("After this, plugging in the cable is all it takes: the display starts by itself. " +
             "No tethering, no Developer options, no USB debugging.", 15f, MUTED).apply { setPadding(0, 0, 0, dp(6)) })
@@ -219,7 +233,7 @@ class MainActivity : Activity() {
         col.addView(plug)
 
         // --- tips
-        col.addView(sectionTitle("While connected"))
+        col.addView(foldTitle("While connected", "The ⚙ menu, holding it upright, shortcuts, sound"))
         col.addView(card().apply {
             addView(bullets(
                 "Tap the faint ⚙ button to switch between extend and mirror, or change resolution, " +
@@ -245,8 +259,24 @@ class MainActivity : Activity() {
             ))
         })
 
+        // --- this screen on the computer
+        col.addView(foldTitle("Show this device on the computer", "Allow sharing, control and sound"))
+        col.addView(card().apply {
+            addView(text("Choose \"Show this device on the computer\" at the top, then tap your computer. " +
+                "This screen opens in a window there. Keep using the device as usual: the window " +
+                "follows along, and turns when you turn the device.", 15f, MUTED).apply { setPadding(0, 0, 0, dp(6)) })
+            addView(step(1, "Allow sharing the screen",
+                "Android asks to start recording or casting. Choose the entire screen, or one app."))
+            addView(step(2, "Use it with the mouse and keyboard",
+                "Turn on \"ExtendX: control from the computer\" in Accessibility settings once. Then " +
+                    "click to tap, drag to swipe, right-click for Back, and type into text fields."))
+            addView(step(3, "Hear it on the computer",
+                "Sound from apps plays in the window too (Android 10 or newer). Stop any time from " +
+                    "the notification, or close the window on the computer."))
+        })
+
         // --- pen
-        col.addView(sectionTitle("Write and draw with a pen"))
+        col.addView(foldTitle("Write and draw with a pen", "Pressure, palm rejection and the eraser"))
         col.addView(card().apply {
             addView(text("Got a stylus? Handwriting and drawing follow how hard you press, like on " +
                 "a real drawing tablet.", 15f, MUTED).apply { setPadding(0, 0, 0, dp(6)) })
@@ -310,6 +340,7 @@ class MainActivity : Activity() {
                 col.layoutParams = (col.layoutParams as FrameLayout.LayoutParams).apply { width = want }
             }
         }
+        wireFolds(col)
         setContentView(ScrollView(this).apply {
             fitsSystemWindows = true
             setBackgroundColor(BG)
@@ -372,7 +403,7 @@ class MainActivity : Activity() {
         }
         lastUsbSeen = SystemClock.elapsedRealtime()
         if (usbCard == null) {
-            val v = cardRow("🔌", "Computer on the USB cable", "Direct cable link · fastest, no tethering needed") {
+            val v = cardRow(R.drawable.ic_link_usb, "Computer on the USB cable", "Direct cable link · fastest, no tethering needed") {
                 connectUsb(acc)
             }
             usbCard = v
@@ -398,7 +429,9 @@ class MainActivity : Activity() {
         pendingAuto = null
         val go = {
             returningFromDisplay = true
-            startActivity(Intent(this, DisplayActivity::class.java).putExtra(DisplayActivity.EXTRA_ACCESSORY, acc))
+            startActivity(if (mode() == MODE_SHARE)
+                Intent(this, ShareActivity::class.java).putExtra(ShareService.EXTRA_ACCESSORY, acc)
+            else Intent(this, DisplayActivity::class.java).putExtra(DisplayActivity.EXTRA_ACCESSORY, acc))
         }
         if (UsbLink.hasPermission(this, acc)) go()
         else UsbLink.requestPermission(this, acc) { ok -> runOnUiThread { if (ok) go() } }
@@ -437,6 +470,7 @@ class MainActivity : Activity() {
     private fun updateSearchState() {
         val none = seen.isEmpty() && usbCard == null
         searchText.text = if (none) "Looking for computers on Wi-Fi and USB…"
+        else if (mode() == MODE_SHARE) "Tap a computer to show this screen on it."
         else "Tap a computer to use this screen as its monitor."
         searchRow.getChildAt(0).visibility = if (none) View.VISIBLE else View.GONE
         val waited = SystemClock.elapsedRealtime() - searchStarted
@@ -445,11 +479,11 @@ class MainActivity : Activity() {
 
     private fun hostCard(h: Discovery.Host): View {
         val usb = isUsbAddress(h.address)
-        return cardRow(if (usb) "🔌" else "📶", h.name,
+        return cardRow(if (usb) R.drawable.ic_link_usb else R.drawable.ic_link_wifi, h.name,
             (if (usb) "USB tethering" else "Wi-Fi / network") + "  ·  ${h.address}") { connect(h.address, h.port) }
     }
 
-    private fun cardRow(icon: String, title: String, subtitle: String, onClick: () -> Unit): View {
+    private fun cardRow(icon: Int, title: String, subtitle: String, onClick: () -> Unit): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -458,8 +492,8 @@ class MainActivity : Activity() {
             isClickable = true
             setOnClickListener { onClick() }
         }
-        row.addView(text(icon, 26f, TEXT),
-            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(16) })
+        row.addView(iconBadge(icon, ACCENT, 0xFF22305A.toInt(), 44, 24),
+            LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(16) })
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         info.addView(text(title, 18f, TEXT, bold = true))
         info.addView(text(subtitle, 14f, MUTED))
@@ -472,27 +506,50 @@ class MainActivity : Activity() {
 
     // --- display mode
 
-    private fun modeTile(mirror: Boolean, title: String, body: String) = LinearLayout(this).apply {
+    private fun modeTile(mode: String, icon: Int, title: String, body: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(18), dp(14), dp(18), dp(14))
+        setPadding(dp(16), dp(14), dp(16), dp(16))
         isClickable = true
-        addView(text(title, 17f, TEXT, bold = true))
-        addView(text(body, 14f, MUTED).apply { setPadding(0, dp(2), 0, 0) })
-        setOnClickListener {
-            prefs.edit().putBoolean(DisplayActivity.PREF_MIRROR, mirror).apply()
-            paintModeTiles()
+        val top = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        modeTiles += mirror to this
+        val badge = iconBadge(icon, ACCENT, 0xFF22305A.toInt(), 44, 30)
+        top.addView(badge, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(12) })
+        top.addView(text(title, 17f, TEXT, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val check = text("✓", 14f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF2563EB.toInt()) }
+        }
+        top.addView(check, LinearLayout.LayoutParams(dp(24), dp(24)).apply { leftMargin = dp(8) })
+        addView(top)
+        addView(text(body, 14f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        setOnClickListener {
+            val e = prefs.edit().putBoolean(ShareService.PREF_SHARE, mode == MODE_SHARE)
+            if (mode != MODE_SHARE) e.putBoolean(DisplayActivity.PREF_MIRROR, mode == MODE_MIRROR)
+            e.apply()
+            paintModeTiles()
+            updateSearchState()
+        }
+        modeTiles += ModeTile(mode, this, badge, check)
+    }
+
+    /** What tapping a computer does: extend or mirror its screen here, or show this one there. */
+    private fun mode(): String = when {
+        prefs.getBoolean(ShareService.PREF_SHARE, false) -> MODE_SHARE
+        prefs.getBoolean(DisplayActivity.PREF_MIRROR, false) -> MODE_MIRROR
+        else -> MODE_EXTEND
     }
 
     private fun paintModeTiles() {
-        val mirror = prefs.getBoolean(DisplayActivity.PREF_MIRROR, false)
-        for ((m, tile) in modeTiles) {
-            val on = m == mirror
-            tile.background = ripple(rounded(if (on) ACCENT_DEEP else CARD, dp(14).toFloat(),
+        val current = mode()
+        for (t in modeTiles) {
+            val on = t.mode == current
+            t.view.background = ripple(rounded(if (on) 0xFF172A57.toInt() else CARD, dp(16).toFloat(),
                 if (on) ACCENT else CARD_BORDER))
-            (tile.getChildAt(0) as TextView).text =
-                (tile.getChildAt(0) as TextView).text.toString().removeSuffix("  ✓") + if (on) "  ✓" else ""
+            t.badge.background = rounded(if (on) 0xFF2563EB.toInt() else 0xFF22305A.toInt(), dp(12).toFloat())
+            t.badge.imageTintList = ColorStateList.valueOf(if (on) Color.WHITE else ACCENT)
+            t.check.visibility = if (on) View.VISIBLE else View.INVISIBLE
         }
     }
 
@@ -598,6 +655,12 @@ class MainActivity : Activity() {
         pendingAuto?.let { ui.removeCallbacks(it) }
         pendingAuto = null
         prefs.edit().putString("last_ip", host).apply()
+        if (mode() == MODE_SHARE) {
+            startActivity(Intent(this, ShareActivity::class.java)
+                .putExtra(ShareService.EXTRA_HOST, host)
+                .putExtra(ShareService.EXTRA_PORT, port))
+            return
+        }
         startActivity(Intent(this, DisplayActivity::class.java)
             .putExtra(DisplayActivity.EXTRA_HOST, host)
             .putExtra(DisplayActivity.EXTRA_PORT, port))
@@ -660,6 +723,54 @@ class MainActivity : Activity() {
         row.addView(texts, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         return row
     }
+
+    /** A rounded square with an icon in it. */
+    private fun iconBadge(icon: Int, tint: Int, fill: Int, sizeDp: Int, iconDp: Int) = ImageView(this).apply {
+        setImageResource(icon)
+        imageTintList = ColorStateList.valueOf(tint)
+        background = rounded(fill, dp(12).toFloat())
+        val pad = dp((sizeDp - iconDp) / 2)
+        setPadding(pad, pad, pad, pad)
+    }
+
+    /** A help section's header: tap to show or hide the card under it (see [wireFolds]). */
+    private fun foldTitle(title: String, summary: String, open: Boolean = false) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(18), dp(14), dp(14), dp(14))
+        background = ripple(rounded(CARD, dp(16).toFloat(), CARD_BORDER))
+        isClickable = true
+        tag = if (open) FOLD_OPEN else FOLD_CLOSED
+        val texts = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(text(title, 17f, TEXT, bold = true))
+        texts.addView(text(summary, 14f, MUTED))
+        addView(texts, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(ImageView(this@MainActivity).apply {
+            setImageResource(R.drawable.ic_chevron)
+            imageTintList = ColorStateList.valueOf(MUTED)
+            rotation = if (open) 180f else 0f
+        }, LinearLayout.LayoutParams(dp(24), dp(24)))
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) }
+    }
+
+    /** Each fold header shows or hides the view after it in [col]. */
+    private fun wireFolds(col: LinearLayout) {
+        for (i in 0 until col.childCount - 1) {
+            val header = col.getChildAt(i)
+            if (header.tag != FOLD_OPEN && header.tag != FOLD_CLOSED) continue
+            val body = col.getChildAt(i + 1)
+            val chevron = (header as LinearLayout).getChildAt(1)
+            body.visibility = if (header.tag == FOLD_OPEN) View.VISIBLE else View.GONE
+            header.setOnClickListener {
+                val show = body.visibility != View.VISIBLE
+                body.visibility = if (show) View.VISIBLE else View.GONE
+                chevron.animate().rotation(if (show) 180f else 0f).setDuration(150).start()
+            }
+        }
+    }
+
+    /** Whether this device has paired with a computer before (then it knows how to connect). */
+    private fun pairedBefore() = getSharedPreferences("extendx_pairing", MODE_PRIVATE).all.keys.any { it.startsWith("key_") }
 
     private fun bullets(vararg lines: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL

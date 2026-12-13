@@ -13,6 +13,9 @@ How it works
 Mirror mode records an existing monitor (RecordMonitor) instead of adding one: the device
 shows the same picture as that screen, scaled down to fit, and touches act on it.
 
+Share mode is the other way round: the device sends its own screen, and extendx_viewer.py
+shows it in a window here; the mouse and keyboard there go back to the device.
+
 Run with the *system* python (needs python3-gi + GStreamer), not a virtualenv:
     /usr/bin/python3 extendx_host.py
 """
@@ -36,7 +39,8 @@ import gi
 import extendx_protocol as protocol
 from extendx_protocol import (
     CONFIG_DIR, DEFAULT_PORT, FLAG_AUDIO, FLAG_CURSOR, FLAG_SPRITE, FLAG_THUMB, FLAG_WINDOWS,
-    HEARTBEAT_TIMEOUT, MSG_AUDIO, MSG_FPS, MSG_KEY, MSG_KEYFRAME, MSG_MODE, MSG_PEN,
+    FRAME_HDR, HEARTBEAT_TIMEOUT, INPUT_FMT, INPUT_LEN, MSG_ACK, MSG_AUDIO, MSG_BYE, MSG_FPS,
+    MSG_KEY, MSG_KEYFRAME, MSG_MODE, MSG_PEN, MSG_PING,
     MSG_PEN_AXES, MSG_RESIZE, MSG_TOUCH, MSG_WINDOWS, PEN_DOWN, PEN_FLAG_BUTTON1,
     PEN_FLAG_BUTTON2, PEN_FLAG_ERASER, PEN_LEAVE, PEN_MOVE,
     TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, StreamSession, _write_private, computer_name,
@@ -70,6 +74,24 @@ def wait_for_monitor_teardowns(limit=5.0):
         time.sleep(settle)
 
 
+# Showing the device's screen here ("share" in its hello) turns the stream around: the device
+# sends packets in the FRAME_HDR format with these flags, and this computer sends it 11-byte
+# messages in INPUT_FMT (touch, key, ack, keyframe, ping, bye, sound, and the three below).
+SHARE_KEYFRAME, SHARE_CONFIG = 1, 2   # config: JSON {"codec","width","height"}, before the video
+SHARE_AUDIO = 16    # the device's sound, raw PCM s16le 48 kHz stereo
+SHARE_INFO = 32     # JSON about the device: {"control", "typing", "sound", "screen", "dim": bool}
+SHARE_PING, SHARE_BYE = 64, 128
+MSG_SCROLL = 14     # action, slot: signed tenths of a wheel step (x, y); x, y: where, 0..1
+MSG_NAV = 15        # action: NAV_*
+NAV_BACK, NAV_HOME, NAV_RECENTS, NAV_NOTIFICATIONS, NAV_QUICK_SETTINGS, NAV_POWER, NAV_LOCK = range(1, 8)
+MSG_TEXT = 16       # x: a Unicode character to type
+MSG_DIM = 17        # x: 1 turns the device's own screen down to its dimmest, 0 back
+# What the viewer window may send to the device (anything else is dropped).
+SHARE_FROM_VIEWER = {MSG_TOUCH, MSG_KEYFRAME, MSG_KEY, MSG_AUDIO, MSG_SCROLL, MSG_NAV, MSG_TEXT,
+                     MSG_DIM}
+VIEWER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extendx_viewer.py")
+# Host -> viewer pipe: u8 type, u32 length, payload.
+VIEW_VIDEO, VIEW_CONFIG, VIEW_AUDIO, VIEW_INFO = 1, 2, 3, 4   # video: u8 keyframe, u64 pts_us, data
 # Encoders whose output we can pin to constrained-baseline H.264. Baseline has no frame
 # reordering, so phone decoders show each frame immediately instead of holding a few back.
 BASELINE_OK = {"nvh264enc", "nvcudah264enc", "nvautogpuh264enc", "openh264enc"}
@@ -634,6 +656,91 @@ class NativePipeline:
             self.s._native_died()
 
 
+# --------------------------------------------------------------------------- the device's screen here
+def plays_h264_high():
+    """Whether the viewer can decode H.264 High profile (openh264 alone plays only Baseline).
+    High compresses a screen much better, so the device uses it when it can."""
+    return any(Gst.ElementFactory.find(d) for d in ("vah264dec", "vah264lpdec", "avdec_h264", "nvh264dec"))
+
+
+class ShareViewer:
+    """The window that shows a device's screen (extendx_viewer.py, a GTK app of its own: the
+    host has no GTK). Decrypted packets go to its stdin; what it reads from the mouse and
+    keyboard comes back on its stdout as 11-byte messages for the device."""
+
+    def __init__(self, session, name):
+        self.s = session
+        self.name = name
+        self.proc = None
+        self.lock = threading.Lock()
+
+    def start(self):
+        if not os.path.exists(VIEWER):
+            log(f"! viewer missing: {VIEWER}")
+            return False
+        try:
+            self.proc = subprocess.Popen([sys.executable, "-u", VIEWER, "--name", self.name],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE)
+        except OSError as e:
+            log("! could not open the viewer:", e)
+            return False
+        threading.Thread(target=self._reader, daemon=True).start()
+        threading.Thread(target=self._stderr, daemon=True).start()
+        return True
+
+    def send(self, typ, payload):
+        p = self.proc
+        if p is None:
+            return
+        with self.lock:
+            try:
+                p.stdin.write(struct.pack("<BI", typ, len(payload)) + payload)
+                p.stdin.flush()
+            except (OSError, ValueError):
+                pass
+
+    def _reader(self):
+        out = self.proc.stdout
+        try:
+            while True:
+                msg = out.read(INPUT_LEN)
+                if len(msg) < INPUT_LEN:
+                    break
+                typ = msg[0]
+                if typ == MSG_BYE:              # the window was closed
+                    break
+                if typ in SHARE_FROM_VIEWER:
+                    self.s.send_to_device(*struct.unpack(INPUT_FMT, msg))
+        except (OSError, ValueError):
+            pass
+        if self.s.alive:
+            log("  viewer window closed")
+            self.s.close()
+
+    def _stderr(self):
+        for line in self.proc.stderr:
+            line = line.decode(errors="replace").rstrip()
+            if line:
+                log("  [viewer]", line)
+
+    def stop(self):
+        p, self.proc = self.proc, None
+        if p is None:
+            return
+        try:
+            p.stdin.close()             # the viewer closes its window on end of input
+        except OSError:
+            pass
+
+        def reap():
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        threading.Thread(target=reap, daemon=True).start()
+
+
 # --------------------------------------------------------------------------- one client session
 class ClientSession(StreamSession):
     def __init__(self, sock, addr, mutter, args):
@@ -669,6 +776,10 @@ class ClientSession(StreamSession):
         self.gnome_pointer = False  # the GNOME helper extension reports the pointer
         self.enc_in = collections.deque(maxlen=16)  # encoder input times, for latency stats
         self.failed = threading.Event()
+        self.on_share = None        # called when a device starts showing its screen here
+        self.share = False          # this device shows its screen here (not the other way)
+        self.viewer = None          # ShareViewer: the window that shows it
+        self.rxbuf = bytearray()
 
     def _choose_size(self, w, h):
         # Apps that can rotate ask for a portrait monitor when held upright; older apps'
@@ -1240,6 +1351,9 @@ class ClientSession(StreamSession):
             self.audio_ok = hello.get("audio") in ("on", "off")
             rest = self._authenticate(hello, rest)
             self.sock.settimeout(None)
+            if hello.get("share"):
+                self._run_share(hello)
+                return
             if self.on_ready is not None:
                 self.on_ready(self)          # only now may it replace the current device
             name = str(hello.get("name", "device"))[:64]
@@ -1325,9 +1439,128 @@ class ClientSession(StreamSession):
         finally:
             self.close()
 
+    # --- the device's screen, shown here
+    def _run_share(self, hello):
+        """The device shows its screen in a window here, and the mouse and keyboard here
+        control it. No monitor is added; the session ends when either side closes."""
+        name = str(hello.get("name", "device"))[:64]
+        self.name, self.share = name, True
+        self.link = "usb" if hello.get("link") == "usb" else "network"
+        log(f"+ {name} ({self.addr[0]}) shows its screen here")
+        if self.on_share is not None:
+            self.on_share(self)          # replaces a device shown before
+        viewer = ShareViewer(self, name)
+        if not viewer.start():
+            raise RuntimeError("This computer can't show your screen: its ExtendX viewer is missing.")
+        self.viewer = viewer
+        with self.send_lock:
+            self.sock.sendall((json.dumps({"v": 1, "share": True, "audio": True,
+                                           "high": plays_h264_high()}) + "\n").encode())
+            self.header_sent = True
+        event("share_started", name=name, address=self.addr[0], device_id=self.device_id, link=self.link)
+        self.last_rx = time.monotonic()
+        threading.Thread(target=self._share_keepalive, daemon=True).start()
+        if self.args.stats or protocol.EVENTS:
+            threading.Thread(target=self._share_stats, daemon=True).start()
+        try:
+            self._share_loop()
+        except (OSError, EOFError, GLib.Error):
+            pass
+        self.close()
+
+    def send_to_device(self, typ, action=0, slot=0, x=0.0, y=0.0):
+        if not self.alive:
+            return
+        try:
+            with self.send_lock:
+                self.sock.sendall(struct.pack(INPUT_FMT, typ, action & 0xFF, slot & 0xFF, x, y))
+        except (OSError, struct.error):
+            pass
+
+    def _recv_exact(self, n):
+        while len(self.rxbuf) < n:
+            chunk = self.sock.recv(1 << 16)
+            if not chunk:
+                raise EOFError
+            self.last_rx = time.monotonic()
+            self.rxbuf += chunk
+        out = bytes(self.rxbuf[:n])
+        del self.rxbuf[:n]
+        return out
+
+    def _share_loop(self):
+        hdr_len = struct.calcsize(FRAME_HDR)
+        while self.alive:
+            length, flags, pts = struct.unpack(FRAME_HDR, self._recv_exact(hdr_len))
+            if length > 64 << 20:
+                raise ConnectionError("corrupt stream from the device")
+            data = self._recv_exact(length) if length else b""
+            viewer = self.viewer
+            if flags & SHARE_BYE:
+                log(f"  {self.name} stopped showing its screen")
+                return
+            if flags & SHARE_PING or viewer is None:
+                continue
+            if flags & SHARE_AUDIO:
+                viewer.send(VIEW_AUDIO, data)
+            elif flags & SHARE_INFO:
+                viewer.send(VIEW_INFO, data)
+            elif flags & SHARE_CONFIG:
+                try:
+                    cfg = json.loads(data)
+                    self.size = (int(cfg["width"]), int(cfg["height"]))
+                except (ValueError, KeyError, TypeError):
+                    continue
+                log(f"  {self.name}'s screen: {self.size[0]}x{self.size[1]}")
+                event("share_resized", width=self.size[0], height=self.size[1],
+                      profile=cfg.get("profile"), bitrate=cfg.get("bitrate"))
+                viewer.send(VIEW_CONFIG, data)
+            else:
+                # Ack every frame: the device keeps only a few in flight, so a slow link or a
+                # busy viewer drops frames there instead of building up delay.
+                self.send_to_device(MSG_ACK)
+                self.stats["sent"] += 1
+                self.stats["bytes"] += length
+                viewer.send(VIEW_VIDEO, struct.pack("<BQ", 1 if flags & SHARE_KEYFRAME else 0, pts) + data)
+
+    def _share_keepalive(self):
+        """Ping the device every second (over the cable nothing else says we're here), and
+        drop it once it has been silent too long (it pings too)."""
+        while self.alive:
+            self.send_to_device(MSG_PING)
+            time.sleep(1)
+            if time.monotonic() - self.last_rx > HEARTBEAT_TIMEOUT:
+                log(f"! {self.addr[0]} stopped responding")
+                self.close()
+                return
+
+    def _share_stats(self):
+        period = 2 if protocol.EVENTS else 5
+        while self.alive:
+            time.sleep(period)
+            if not self.alive:
+                return
+            st, self.stats = self.stats, {"sent": 0, "dropped": 0, "bytes": 0, "lat": 0.0, "n": 0}
+            event("share_stats", fps=round(st["sent"] / period), mbit=round(st["bytes"] * 8 / period / 1e6, 1))
+            if self.args.stats:
+                log(f"  {self.name}: {st['sent'] / period:.0f} fps  {st['bytes'] * 8 / period / 1e6:.1f} Mbit/s")
+
     def close(self):
+        if self.alive and self.share and self.header_sent and self.send_lock.acquire(timeout=0.5):
+            # Tell the device first: over the cable it can't see the connection close.
+            try:
+                self.sock.sendall(struct.pack(INPUT_FMT, MSG_BYE, 0, 0, 0.0, 0.0))
+            except OSError:
+                pass
+            finally:
+                self.send_lock.release()
         if not self._close_transport():
             return
+        viewer, self.viewer = self.viewer, None
+        if viewer is not None:
+            viewer.stop()
+            log(f"- {self.addr[0]} stopped showing its screen")
+            event("share_ended", address=self.addr[0], device_id=self.device_id, name=getattr(self, "name", ""))
         with self.pipe_lock:
             p, self.pipeline = self.pipeline, None
         self._release_keys()          # before the monitor (and its input session) goes
@@ -1579,7 +1812,7 @@ def main():
         sys.exit(f"port {args.port}: {e.strerror}. Is ExtendX already running? (extendx stop)")
     srv.listen(2)
 
-    current = {"s": None}
+    current = {"s": None, "share": None}    # the device used as a display; the one shown here
     take_lock = threading.Lock()
 
     def accept_loop():
@@ -1592,6 +1825,7 @@ def main():
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 512 * 1024)
             sess = ClientSession(sock, addr, mutter, args)
             sess.on_ready = take_over
+            sess.on_share = take_share
             threading.Thread(target=sess.run, daemon=True).start()
 
     def take_over(sess):
@@ -1603,6 +1837,15 @@ def main():
                 old.close()
                 time.sleep(0.5)
             current["s"] = sess
+
+    def take_share(sess):
+        """A device shows its screen here: one at a time, separate from the display device."""
+        with take_lock:
+            old = current["share"]
+            if old is not None and old is not sess and old.alive:
+                log(f"  {sess.addr[0]} replaces the screen shown here")
+                old.close()
+            current["share"] = sess
 
     threading.Thread(target=accept_loop, daemon=True).start()
 
@@ -1627,6 +1870,8 @@ def main():
             cmd = line.strip()
             if cmd == "disconnect" and current["s"] is not None:
                 current["s"].close()
+            elif cmd == "stop_share" and current["share"] is not None:
+                current["share"].close()
             elif cmd == "deny":
                 pending = protocol._pairing_session
                 if pending is not None:
@@ -1640,8 +1885,9 @@ def main():
 
     def quit_(*_):
         stop.set()
-        if current["s"]:
-            current["s"].close()
+        for k in ("s", "share"):
+            if current[k]:
+                current[k].close()
         GLib.timeout_add(300, loop.quit)
         return GLib.SOURCE_REMOVE
 

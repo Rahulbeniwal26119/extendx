@@ -21,6 +21,11 @@ For ordinary installation and connection questions, use the
   computer's. The six-digit PIN shown on the computer is derived from the handshake transcript and
   checked on the device, so a man in the middle can't make both sides show the same PIN (one
   chance in a million per attempt). The pairing key is derived on both sides and never sent.
+- Showing a device's screen on the computer uses the same handshake, pairing and encryption.
+  The computer can control the device only while that device is showing its screen to it, and
+  only after the person turns on ExtendX's accessibility service on the device. The service acts
+  solely on messages from that session and reads nothing on the screen except the focused text
+  field it types into.
 - `--no-pairing` skips authentication (the connection is still encrypted, but anyone can
   connect) and is intended for trusted testing setups.
 - Pairings made by ExtendX 0.1.0 sent the key over the connection; they are no longer accepted,

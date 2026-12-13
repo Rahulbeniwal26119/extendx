@@ -70,6 +70,29 @@ requires local approval before showing a new device's PIN, and advertises
 `["mirror"]` otherwise. The optional `touch` field defaults to enabled
 for compatibility with previous hosts.
 
+## The other way round: the device's screen on the computer
+
+```text
+Android                                      Linux
+┌───────────────────────┐                ┌──────────────────────────┐
+│ MediaProjection       │  USB / Wi-Fi   │ extendx_host.py          │
+│ → hardware H.264      ├───────────────►│ → extendx_viewer.py      │
+│ Sound (Android 10+)   ├───────────────►│   GTK 4 window, GStreamer│
+│ ControlService        │◄───────────────┤ Mouse and keyboard       │
+└───────────────────────┘                └──────────────────────────┘
+```
+
+With `"share": true` in its hello, the device's session runs the other way round after the
+same handshake and pairing. `ShareService`, a foreground service, holds Android's screen
+capture; `ShareSession` encodes the screen with MediaCodec and sends the frames, plus the sound
+apps play, in the host's frame format. The host acks each frame (the device keeps at most four
+in flight) and passes the stream to `extendx_viewer.py`, a separate GTK 4 process, because the
+host itself has no GTK. The viewer decodes with GStreamer and sends the mouse and keyboard back
+as the host's 11-byte input messages. On the device, `ControlService`, an accessibility service
+the person turns on, turns them into gestures, global actions (Back, Home, …) and typing. No
+monitor is added on the computer, and a shown device doesn't replace the device used as a
+display.
+
 | Path | Purpose |
 | --- | --- |
 | [`host/`](../host/) | Shared protocol, Windows display control, Windows and GNOME hosts, Linux desktop app and native helpers |

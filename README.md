@@ -40,6 +40,7 @@ supports a smaller set of features; see the [Windows comparison](#windows-develo
 | A separate display | Extend your desktop with its own resolution, position, and scale. |
 | Or mirror your screen | Show the same picture as your computer's main screen, and control it by touch. |
 | Or show one window | Put just one window on your device, like presenter notes, a video call or a document, while it stays where it is on your computer. Touch and the pen work inside it. Tap **⚙ → Mode → One window** and pick it; when it closes, your device becomes a separate screen again. Needs [GNOME Helper](#4-turn-on-gnome-helper-recommended). |
+| Or show your device here (Ubuntu) | The other way round: your phone or tablet's screen in a window on the computer, with its sound. Click, drag, scroll and type on it with the computer's mouse and keyboard. See [Show your device on the computer](#show-your-device-on-the-computer). |
 | USB cable or Wi-Fi | Use Android accessory mode over a data cable, or discover your computer on the local network. |
 | Pair once | Approve the device and enter a six-digit PIN; paired devices can reconnect automatically. |
 | Encrypted | Picture, touch and pen are encrypted (AES-256-GCM, new keys every session), over Wi-Fi and USB. |
@@ -175,6 +176,11 @@ is optional and can stay off.
 - **Computer:** GNOME on **Wayland**. The `.deb` targets **Ubuntu 24.04+ / Debian 13+ on amd64**.
 - **Device:** an Android phone or tablet running **Android 7.0+**.
 - **Connection:** a data-capable USB cable or the same Wi-Fi network.
+- **Libraries:** the `.deb` installs everything ExtendX needs. To show your device's screen
+  on the computer (Ubuntu only, see [below](#show-your-device-on-the-computer)), also install
+  **`gstreamer1.0-gtk4`** (draws the picture on the graphics card) and
+  **`gstreamer1.0-libav`** (decodes the sharpest H.264 profile on any computer). `apt` adds both when it
+  installs recommended packages, but check, since some systems turn that off.
 
 Development testing has been on Ubuntu 26.04 with GNOME 50. Other desktops and X11 are not
 supported yet; [compatibility reports](https://github.com/Rahulbeniwal26119/extendx/issues/new?template=compatibility_report.yml) help us document what works.
@@ -197,6 +203,7 @@ Install the Linux package:
 
 ```bash
 sudo apt install ./extendx_0.4.0_amd64.deb
+sudo apt install gstreamer1.0-gtk4 gstreamer1.0-libav   # for showing your device here
 ```
 
 Open the APK on Android and allow installation from that source when prompted. Use the
@@ -255,13 +262,60 @@ To turn it on:
 When the row says "On", it's working. It appears in GNOME's **Extensions** app as
 **ExtendX GNOME Helper**, where you can also turn it off.
 
+### Show your device on the computer
+
+Use your phone from your desk: its screen opens in a window on the computer, and the
+computer's mouse and keyboard control it.
+
+> **Ubuntu only.** This feature is for Ubuntu 24.04 or newer with GNOME, and has been tested
+> on Ubuntu 26.04. Other distributions and desktops aren't supported yet.
+
+<p align="center">
+  <img src="docs/screenshots/desktop-device-window.webp" width="760" alt="A window on the Ubuntu desktop titled My Tablet, 2944 × 1840, showing an Android tablet's home screen at full resolution, with Back, Home and Recent apps buttons, a sound toggle and a menu in its title bar">
+</p>
+
+1. On the device, open ExtendX, choose **Show this device on the computer** under
+   **Display mode**, and tap your computer.
+2. Android asks to start recording or casting. Choose the entire screen (or one app) and
+   tap **Start**. The window opens on the computer.
+3. To use the mouse and keyboard, turn on **ExtendX: control from the computer** once in the
+   device's **Settings → Accessibility** (ExtendX's sharing screen has a button for it).
+   Android may say the setting is restricted, because ExtendX didn't come from an app store:
+   open **App info**, tap **⋮**, choose **Allow restricted settings**, and try again.
+
+In the window: click to tap, drag to swipe, hold for a long press, and scroll with the wheel.
+Right-click is Back and middle-click is Home; the buttons at the top do Back, Home and recent
+apps. Typing goes into the text field in focus, and Escape is Back. Close the window to stop,
+or tap **Stop** in the device's notification.
+
+Press **F11** (or choose **Full Screen** in the menu) for only the device's screen: the title
+bar and its buttons go away, and the pointer hides when it rests. Press F11 again to leave.
+
+The picture is the device's full resolution, up to 4K, at up to 40 Mbit/s over USB and
+20 Mbit/s over Wi-Fi. Sound from apps plays in the window too (Android 10 or newer, after
+allowing ExtendX to "record audio": it hears only what apps play, never the microphone).
+
+While it's shown here, the device's screen doesn't time out. To save its battery, choose
+**Darken the Device's Screen** in the menu: the device's screen goes down to its dimmest while
+the window stays bright (this needs the control setting from step 3).
+
+You need these libraries on the computer for a sharp, smooth picture:
+
+```bash
+sudo apt install gstreamer1.0-gtk4 gstreamer1.0-libav
+```
+
+Without `gstreamer1.0-libav`, and without a hardware H.264 decoder that GStreamer can use,
+the device falls back to a simpler H.264 profile that looks softer at the same bitrate.
+Without `gstreamer1.0-gtk4`, the window converts every frame on the processor.
+
 ## Screenshots
 
 <table>
-  <tr><th>Desktop connection</th><th>Find your computer on Android</th></tr>
+  <tr><th>Desktop connection</th><th>Choose a mode and your computer on Android</th></tr>
   <tr>
     <td align="center"><img src="docs/screenshots/desktop-connected.png" width="280" alt="Desktop app showing a USB display connection"></td>
-    <td><img src="docs/screenshots/android-start.png" width="560" alt="Android app listing USB and Wi-Fi connections to My Laptop"></td>
+    <td align="center"><img src="docs/screenshots/android-start.png" width="440" alt="The Android app's start screen: Extend, Mirror and Show this device on the computer as display modes, with the computer on the USB cable ready to connect"></td>
   </tr>
   <tr><th>Pair once</th><th>Adjust the display</th></tr>
   <tr>
@@ -276,6 +330,11 @@ When the row says "On", it's working. It appears in GNOME's **Extensions** app a
   <tr>
     <td colspan="2" align="center"><img src="docs/screenshots/android-portrait-terminal.jpg" width="320" alt="Android tablet held upright showing a full-height terminal split into two panes on a portrait extended display"></td>
   </tr>
+  <tr><th colspan="2">The other way round: your tablet in a window on the computer (Ubuntu)</th></tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/desktop-sharing.png" width="280" alt="The ExtendX desktop app showing My Tablet: 2944 × 1840, H.264 High, via USB cable, 60 fps, with a Stop Showing button"></td>
+    <td align="center"><img src="docs/screenshots/desktop-device-window.webp" width="560" alt="A window on the Ubuntu desktop showing an Android tablet's home screen at its full 2944 × 1840 resolution"></td>
+  </tr>
   <tr><th colspan="2">Show one window: pick it from previews of your open windows</th></tr>
   <tr>
     <td colspan="2" align="center"><img src="docs/screenshots/android-window-picker.jpg" width="640" alt="The Android app's window picker: previews of the computer's open windows, including Visual Studio Code, a browser on the ExtendX GitHub page, a terminal and the ExtendX desktop app"></td>
@@ -284,7 +343,8 @@ When the row says "On", it's working. It appears in GNOME's **Extensions** app a
 
 Desktop screenshots use demo data; performance counters are illustrative, not benchmarks.
 Android screens were captured from the app; the pen screenshot is a live capture from a
-Lenovo Tab (TB373FU) over USB, as is the portrait terminal. See the [full gallery and image credits](docs/screenshots/README.md).
+Lenovo Tab (TB373FU) over USB, as is the portrait terminal. The device window shows that
+tablet's real home screen, played through the ExtendX viewer. See the [full gallery and image credits](docs/screenshots/README.md).
 
 ## Frequently asked questions
 
@@ -297,13 +357,26 @@ your choice. To mirror a different monitor, run the host with `--mirror-monitor 
 **Does it work on Windows, macOS, KDE, or X11?** Windows 10/11 has a
 [preview](#windows-preview) installer: mirroring works on its own, and extending
 works with a [virtual display driver](#extend-on-windows). GNOME on Wayland needs no extra
-driver. macOS, KDE and X11 are unsupported.
+driver. macOS, KDE and X11 are unsupported. Showing your device on the computer is Ubuntu
+only for now.
 
 **Why is the mirrored picture softer than my tablet's screen?** Mirroring can only send the
 pixels your computer's display has. If your tablet's panel is larger than that screen, it
 stretches the picture, and asking for a bigger resolution in the app cannot add detail.
 Extending avoids this: the display is created at your device's own resolution. On Windows
 that needs a [virtual display driver](#extend-on-windows).
+
+**Can my device's screen be off while it's shown on the computer?** Not completely. When
+Android turns its screen off, it stops drawing it, so there is nothing to show. Instead,
+ExtendX keeps the screen from timing out while it's shown, and **Darken the Device's Screen**
+in the window's menu turns it down to its dimmest. Switching the panel fully off while it
+keeps drawing takes system-level access that Android doesn't give apps.
+
+**What happens when I press the power button?** The device locks, and Android 14 and newer
+stop every screen capture when that happens. ExtendX keeps the connection and the window
+open, and the window says the device is locked. Turn the device on and unlock it: ExtendX
+asks to share again (Android asks every time), tap **Start**, and it carries on in the same
+window. After 10 minutes locked, it ends.
 
 **Can it run without internet?** Yes. USB works directly; Wi-Fi uses your local network.
 Neither connection requires an account or cloud service.

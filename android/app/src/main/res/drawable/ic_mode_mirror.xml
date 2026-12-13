@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mirror: the same picture on both screens -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6" android:strokeLineJoin="round"
+        android:pathData="M1.8,5.5h9v7.5h-9z M13.2,5.5h9v7.5h-9z" />
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M3.6,11.4l2.4,-3.2 1.6,2 1,-1.1 1.6,2.3z M15,11.4l2.4,-3.2 1.6,2 1,-1.1 1.6,2.3z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round"
+        android:pathData="M6.3,13v2.8 M4.3,16.8h4 M17.7,13v2.8 M15.7,16.8h4" />
+</vector>

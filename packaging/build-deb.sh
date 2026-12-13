@@ -16,6 +16,7 @@ install -Dm755 "$ROOT/packaging/linux/extendx"          "$STAGE/usr/bin/extendx"
 install -Dm644 "$ROOT/host/extendx_host.py"             "$STAGE/usr/lib/extendx/extendx_host.py"
 install -Dm644 "$ROOT/host/extendx_protocol.py"         "$STAGE/usr/lib/extendx/extendx_protocol.py"
 install -Dm644 "$ROOT/host/extendx_app.py"              "$STAGE/usr/lib/extendx/extendx_app.py"
+install -Dm644 "$ROOT/host/extendx_viewer.py"           "$STAGE/usr/lib/extendx/extendx_viewer.py"
 install -Dm644 "$ROOT/VERSION"                          "$STAGE/usr/lib/extendx/VERSION"
 install -Dm755 "$ROOT/host/capture/extendx-capture"     "$STAGE/usr/lib/extendx/capture/extendx-capture"
 install -Dm755 "$ROOT/host/usb/extendx-usb"             "$STAGE/usr/lib/extendx/usb/extendx-usb"
@@ -55,13 +56,15 @@ Depends: libc6 (>= 2.38), python3 (>= 3.10), python3-gi, python3-cryptography, g
  libglib2.0-0t64, libpipewire-0.3-0t64, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0,
  gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-ugly, gstreamer1.0-pipewire,
  pipewire-bin, wireplumber
-Recommends: gstreamer1.0-plugins-bad
+Recommends: gstreamer1.0-plugins-bad, gstreamer1.0-libav, gstreamer1.0-gtk4
 Suggests: gstreamer1.0-plugins-extra
 Description: use an Android phone or tablet as an extended monitor
  ExtendX adds a real virtual monitor to a GNOME (Wayland) desktop and streams
  it to the ExtendX Android app over a USB cable or Wi-Fi.
  Windows can be dragged onto it, it can be arranged in Settings > Displays,
- and touches on the device act as touch input. Works fully offline.
+ and touches on the device act as touch input. A phone or tablet can also show
+ its own screen in a window here, controlled with this computer's mouse and
+ keyboard. Works fully offline.
 CONTROL
 
 # Apply the udev rule now, so a device that's already plugged in works without a replug.
