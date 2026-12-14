@@ -63,7 +63,23 @@ mode is restored when the device disconnects, and the user's real displays are n
 touched. A virtual display is its own DXGI adapter, which keeps extending on `gdigrab`.
 Mode switches reselect the display and restart FFmpeg on the live connection.
 
-Both hosts use [extendx_protocol.py](../host/extendx_protocol.py) for LAN discovery,
+On macOS, [the host](../host/extendx_mac.py) drives a Swift helper,
+[extendx-mac](../host/macos/extendx-mac.swift). Its `display` command adds a virtual display
+with the private `CGVirtualDisplay` API, HiDPI so it looks like half its pixels, and resizes
+it in place when the device turns, so windows stay on it. Its `capture` command records a
+display with ScreenCaptureKit and encodes H.264 with VideoToolbox's low-latency rate control,
+writing the Linux helper's message format. It stays up for the whole session and switches
+size, frame rate or display on a `stream` line, because the first encoder of a process takes
+up to two seconds to start and later ones a millisecond. A new ScreenCaptureKit stream always
+opens with a picture, so every switch reaches the device at once, and the last picture is
+encoded again a few times after the screen stops changing so text sharpens. The pointer is
+polled at 120 Hz and its shape sent as an image for the device to draw. The `audio` command
+reads the Mac's sound through a Core Audio process tap, muting the Mac meanwhile. macOS has no
+touch injection, so the host turns touches into mouse, click-count and pixel-scroll events
+with CoreGraphics. [extendx-usb](../host/macos/extendx-usb.c) is the usbfs bridge redone with
+IOKit; it addresses devices by their USB location.
+
+All hosts use [extendx_protocol.py](../host/extendx_protocol.py) for LAN discovery,
 pairing, encrypted records, frame acknowledgements and bounded video queues. Windows
 requires local approval before showing a new device's PIN, and advertises
 `["extend", "mirror"]` in the stream header only when a virtual display is available,

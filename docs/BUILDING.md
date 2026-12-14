@@ -159,6 +159,52 @@ the encrypted connection on loopback without capturing your screen.
 .\build\windows\Scripts\python.exe -m unittest discover -s host -p test_windows.py
 ```
 
+## macOS host (experimental)
+
+macOS support is experimental: expect rough edges, and please report what you find.
+
+On macOS 13 or newer (Apple silicon or Intel) with the Xcode Command Line Tools
+(`xcode-select --install`) and Python 3.10 or newer (Homebrew's `python@3.12` works):
+
+```bash
+packaging/macos/build-app.sh    # build/macos/ExtendX.app: the ExtendX window as a Mac app
+open build/macos/ExtendX.app
+```
+
+The first launch creates a Python environment in `build/macos/venv` and builds the native
+helpers in `host/macos` (`build.sh`), so it takes a minute. Click **Start Sharing**, then
+allow what macOS asks for: **Screen Recording** to show the Mac on the device,
+**Accessibility** for touches and the shortcut keys, and **System Audio Recording** the first
+time the device plays the Mac's sound (macOS 14.2 or newer). macOS keeps these permissions
+for ExtendX.app and asks again only when the app is rebuilt. After allowing Screen Recording
+or Accessibility, quit and reopen ExtendX. Allow incoming connections if the firewall asks;
+Wi-Fi discovery needs them.
+
+To run without the app, use `packaging/macos/extendx` (the window, in a browser) or
+`packaging/macos/extendx --help` (the host in a terminal, with the Linux host's options).
+macOS then asks for the permissions for the terminal app instead.
+
+The device picks Extend or Mirror. Extend adds a HiDPI virtual display at the device's own
+resolution (capped by `--max-width`, 2560 by default), arranged in System Settings ›
+Displays, where macOS remembers its place. Touch works like a phone: tap to click, swipe to
+scroll (a flick keeps coasting), and touch, hold briefly, then move to drag. Holding still
+and lifting, or tapping with two fingers, right-clicks. The device's Ctrl key is
+Command, so its Undo and Redo work as on a Mac. With a pen, hovering moves the pointer and
+touching presses the button with pressure. A plain USB cable works after allowing the device
+in the window, as on Linux; no debugging or tethering is needed.
+
+Adding the display uses `CGVirtualDisplay`, a private macOS API that has been stable since
+macOS 11 and that other display apps use too. It is fine for building ExtendX yourself;
+an app using it is not accepted on the App Store.
+
+Run the macOS checks after the first launch. They exercise touch gestures, the window's
+server and a whole encrypted session against the helper's test picture, without recording
+the screen, adding a display or moving the pointer:
+
+```bash
+(cd host && ../build/macos/venv/bin/python3 -m unittest test_macos)
+```
+
 ## Linux host
 
 ```bash

@@ -85,7 +85,7 @@ def app(into):
     os.makedirs(host)
     for name in os.listdir(os.path.join(ROOT, "host")):
         if name.endswith(".py") and not name.startswith("test_") and name != "extendx_app.py" \
-                and name != "extendx_host.py":
+                and name != "extendx_host.py" and name != "extendx_mac.py":
             shutil.copy2(os.path.join(ROOT, "host", name), host)
     shutil.copytree(os.path.join(ROOT, "host", "ui"), os.path.join(host, "ui"))
     for part in (("packaging", "windows", "extendx.ico"), ("packaging", "linux", "extendx.svg")):

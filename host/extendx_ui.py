@@ -1,4 +1,4 @@
-"""ExtendX's window on Windows: the same screen the GNOME app shows, without a terminal.
+"""ExtendX's window on Windows and macOS: the same screen the GNOME app shows, without a terminal.
 
 The embeddable Python that ExtendX runs on has no GUI toolkit, so the window is a local
 page rendered in a chromeless browser window. Nothing is installed to make this work and
@@ -11,6 +11,7 @@ status as JSON on its stdout and commands on its stdin.
 import hmac
 import json
 import os
+import plistlib
 import re
 import queue
 import secrets
@@ -26,8 +27,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "ui", "index.html")
 ICON = os.path.join(HERE, os.pardir, "packaging", "linux", "extendx.svg")
-STORE = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "ExtendX")
-SETTINGS = os.path.join(STORE, "windows-ui.json")
+MAC = sys.platform == "darwin"
+if MAC:
+    STORE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "extendx")
+else:
+    STORE = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "ExtendX")
+SETTINGS = os.path.join(STORE, "mac-ui.json" if MAC else "windows-ui.json")
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # 0 off Windows, where it doesn't exist
+LAUNCH_AGENT = os.path.expanduser("~/Library/LaunchAgents/com.extendx.ExtendX.plist")
+# Set by ExtendX.app, which shows the page in a window of its own.
+MAC_APP = os.environ.get("EXTENDX_APP", "")
+MAC_SETTINGS = {
+    "arrange": "x-apple.systempreferences:com.apple.Displays-Settings.extension",
+    "screen": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    "input": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+}
 SETUP_LOG = os.path.join(STORE, "setup-display.log")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -44,7 +58,8 @@ CONSOLE_PYTHON = sibling("python.exe")
 WINDOWED_PYTHON = sibling("pythonw.exe")
 
 # No Extend switch here: the device picks Extend or Mirror each time it connects.
-DEFAULTS = {"touch": False, "encoder": "auto", "fps": 60, "display": "auto",
+# The Mac host takes touches unless told not to, as the Linux one does.
+DEFAULTS = {"touch": MAC, "encoder": "auto", "fps": 60, "display": "auto",
             "autostart": False, "panel": ""}
 
 
@@ -65,6 +80,8 @@ def save_settings(values):
 
 def set_autostart(on):
     """Start the window when the user logs in, through the ordinary Run key."""
+    if MAC:
+        return set_launch_agent(on)
     import winreg
 
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
@@ -78,6 +95,21 @@ def set_autostart(on):
                 pass
 
 
+def set_launch_agent(on):
+    """macOS: start the window when the user logs in, through a LaunchAgent."""
+    if not on:
+        try:
+            os.remove(LAUNCH_AGENT)
+        except FileNotFoundError:
+            pass
+        return
+    # Through the app when there is one, so the permissions given to it apply.
+    command = ["/usr/bin/open", "-a", MAC_APP] if MAC_APP else [sys.executable, os.path.join(HERE, "extendx_ui.py")]
+    os.makedirs(os.path.dirname(LAUNCH_AGENT), exist_ok=True)
+    with open(LAUNCH_AGENT, "wb") as handle:
+        plistlib.dump({"Label": "com.extendx.ExtendX", "ProgramArguments": command, "RunAtLoad": True}, handle)
+
+
 class Hub:
     """Fans one host's events out to every open window."""
 
@@ -86,7 +118,7 @@ class Hub:
         self.lock = threading.Lock()
         self.log = []
         self.state = {"running": False, "ready": None, "approve": None, "pair": None, "stream": None,
-                      "error": "", "setup": ""}
+                      "error": "", "setup": "", "usb": None}
 
     def subscribe(self):
         channel = queue.Queue(maxsize=256)
@@ -132,16 +164,22 @@ class Host:
         with self.lock:
             if self.running():
                 return
-            command = [CONSOLE_PYTHON, "-u", os.path.join(HERE, "extendx_windows.py"),
-                       "--events", "--fps", str(int(settings["fps"])),
-                       "--encoder", str(settings["encoder"]),
-                       "--display", str(settings["display"])]
-            if settings["touch"]:
-                command.append("--allow-input")
+            if MAC:
+                command = [sys.executable, "-u", os.path.join(HERE, "extendx_mac.py"),
+                           "--events", "--fps", str(int(settings["fps"]))]
+                if not settings["touch"]:
+                    command.append("--no-input")
+            else:
+                command = [CONSOLE_PYTHON, "-u", os.path.join(HERE, "extendx_windows.py"),
+                           "--events", "--fps", str(int(settings["fps"])),
+                           "--encoder", str(settings["encoder"]),
+                           "--display", str(settings["display"])]
+                if settings["touch"]:
+                    command.append("--allow-input")
             self.process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                bufsize=1, creationflags=subprocess.CREATE_NO_WINDOW)
+                bufsize=1, creationflags=NO_WINDOW)
             self.hub.state.update(running=True, error="", stream=None, approve=None, pair=None)
             self.hub.publish({"type": "running", "running": True})
             for pipe, reader in ((self.process.stdout, self._events),
@@ -177,6 +215,8 @@ class Host:
                 self.hub.state.update(stream=None, approve=None, pair=None)
             elif kind == "error":
                 self.hub.state["error"] = message.get("message", "")
+            elif kind == "usb_device":
+                self.hub.state["usb"] = message
             self.hub.publish({"type": "event", "event": message})
 
     def _learn_panel(self, panel):
@@ -349,6 +389,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 return self.reply(500, b"index.html is missing from host/ui")
             body = body.replace(b"__TOKEN__", self.server.token.encode())
+            body = body.replace(b"__PLATFORM__", b"mac" if MAC else b"windows")
             return self.reply(200, body, "text/html; charset=utf-8")
         if route == "/icon.svg":
             try:
@@ -431,7 +472,15 @@ class Handler(BaseHTTPRequestHandler):
                 # leave a switch that looks on and does nothing.
                 hub.say("Restarting sharing to apply that. Reconnect your device if it does not on its own.")
                 threading.Thread(target=host.restart, args=(settings,), daemon=True).start()
-        elif action == "setup":
+        elif action in ("usb_allow", "usb_ignore"):
+            serial = str(body.get("serial", ""))
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", serial):
+                return {"ok": False, "message": "unknown device"}
+            hub.state["usb"] = None
+            host.send(f"{action} {serial}")
+        elif action == "open" and MAC and body.get("what") in MAC_SETTINGS:
+            subprocess.Popen(["/usr/bin/open", MAC_SETTINGS[body["what"]]])
+        elif action == "setup" and not MAC:
             def after():
                 if host.running():
                     hub.say("Restarting sharing so your device can pick Extend.")
@@ -443,6 +492,8 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r"\d{3,5}x\d{3,5}", size):
                 size = settings.get("panel", "")
             threading.Thread(target=setup_display, args=(hub, size, after), daemon=True).start()
+        elif action == "arrange" and MAC:
+            subprocess.Popen(["/usr/bin/open", MAC_SETTINGS["arrange"]])
         elif action == "arrange":
             subprocess.Popen(["cmd", "/c", "start", "", "ms-settings:display"],
                              creationflags=subprocess.CREATE_NO_WINDOW)
@@ -488,6 +539,8 @@ def add_to_start_menu(path=START_MENU):
 
 def open_window(url):
     """Show the page as its own window, so it reads as an app and not a browser tab."""
+    if MAC:
+        return open_mac_window(url)
     for exe in (
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -496,6 +549,17 @@ def open_window(url):
         if exe and os.path.isfile(exe):
             # No CREATE_NO_WINDOW here: it suppresses the window we are trying to show.
             subprocess.Popen([exe, f"--app={url}", "--window-size=520,860"])
+            return True
+    return webbrowser.open(url)
+
+
+def open_mac_window(url):
+    if MAC_APP:
+        print(url, flush=True)      # ExtendX.app reads this and shows the page
+        return True
+    for app in ("Google Chrome", "Microsoft Edge", "Chromium"):
+        if os.path.isdir(f"/Applications/{app}.app"):
+            subprocess.Popen(["/usr/bin/open", "-na", app, "--args", f"--app={url}", "--window-size=520,860"])
             return True
     return webbrowser.open(url)
 
@@ -510,6 +574,16 @@ def claim_instance():
     A named mutex is the race-free signal; the file only says where the running
     one listens, so a second launch can bring its window back instead.
     """
+    if MAC:
+        import fcntl
+
+        os.makedirs(STORE, exist_ok=True)
+        claim_instance.handle = open(os.path.join(STORE, "window.lock"), "w")   # held for life
+        try:
+            fcntl.flock(claim_instance.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
     import ctypes
 
     kernel32 = ctypes.windll.kernel32
@@ -526,6 +600,8 @@ def remember_instance(port, token):
 
 def focus_window(title="ExtendX"):
     """Bring an open ExtendX window to the front. False if there is none."""
+    if MAC:
+        return False                # reach_running opens it again instead
     import ctypes
 
     user32 = ctypes.windll.user32
@@ -567,8 +643,8 @@ def watchdog(server):
 
 
 def main():
-    if sys.platform != "win32":
-        sys.exit("ExtendX: this window is for Windows. On GNOME, run extendx_app.py.")
+    if sys.platform not in ("win32", "darwin"):
+        sys.exit("ExtendX: this window is for Windows and macOS. On GNOME, run extendx_app.py.")
     if not claim_instance():
         if reach_running():
             return

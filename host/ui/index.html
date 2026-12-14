@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- ExtendX's window on Windows. Styled after libadwaita so it matches the GNOME app. -->
+<!-- ExtendX's window on Windows and macOS. Styled after libadwaita so it matches the GNOME app. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -25,7 +25,7 @@
 html, body { height: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
-  font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", Cantarell, system-ui, sans-serif;
+  font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", Cantarell, -apple-system, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased; overflow: hidden;
 }
 /* --- header bar --- */
@@ -149,9 +149,10 @@ dialog h3 { margin: 0 0 6px; font-size: 17px; }
   font: inherit; padding: 8px 12px; border-radius: 7px; cursor: pointer;
 }
 .menu button:hover { background: var(--hover); }
+body[data-platform=mac] .windows-only, body[data-platform=windows] .mac-only { display: none; }
 </style>
 </head>
-<body>
+<body data-platform="__PLATFORM__">
 <header>
   <div style="width:34px"></div>
   <div class="name">ExtendX</div>
@@ -181,13 +182,37 @@ dialog h3 { margin: 0 0 6px; font-size: 17px; }
 
   <section class="group">
     <h2>Connect Your Device</h2>
-    <p>Over Wi-Fi the app finds this computer on its own; if it doesn't, type one of these
+    <p class="windows-only">Over Wi-Fi the app finds this computer on its own; if it doesn't, type one of these
        addresses in it. A USB cable gives the smoothest picture: turn on USB tethering on
        Android and ExtendX uses the cable.</p>
+    <p class="mac-only">Over Wi-Fi the app finds this Mac on its own; if it doesn't, type one of these
+       addresses in it. A USB cable gives the smoothest picture: plug the device in and
+       allow it when ExtendX asks.</p>
     <div class="list" id="addresses"><div class="empty">Start sharing to see the addresses.</div></div>
   </section>
 
-  <section class="group">
+  <section class="group mac-only">
+    <h2>Permissions</h2>
+    <p>macOS asks once for each. After allowing one, quit and reopen ExtendX.</p>
+    <div class="list">
+      <div class="row">
+        <div class="grow">
+          <div class="rtitle">Screen Recording</div>
+          <div class="rsub" id="perm-screen">Needed to show this Mac on the device</div>
+        </div>
+        <button class="small plain" data-open="screen">Open Settings…</button>
+      </div>
+      <div class="row">
+        <div class="grow">
+          <div class="rtitle">Accessibility</div>
+          <div class="rsub" id="perm-input">Needed for touches and the shortcut keys</div>
+        </div>
+        <button class="small plain" data-open="input">Open Settings…</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="group windows-only">
     <h2>Extended Display</h2>
     <p>Windows cannot create a monitor by itself, so a separate screen needs a virtual
        display driver. ExtendX can install one for you; it asks for Administrator first.
@@ -227,14 +252,14 @@ dialog h3 { margin: 0 0 6px; font-size: 17px; }
         </div>
         <label class="switch"><input type="checkbox" data-set="touch"><span></span></label>
       </div>
-      <div class="row">
+      <div class="row windows-only">
         <div class="grow">
           <div class="rtitle">Screen to Share</div>
           <div class="rsub">Which display the device mirrors</div>
         </div>
         <select data-set="display" id="display"><option value="auto">Automatic</option></select>
       </div>
-      <div class="row">
+      <div class="row windows-only">
         <div class="grow">
           <div class="rtitle">Video Encoder</div>
           <div class="rsub">The CPU keeps NVIDIA laptops cool; Automatic tries the GPU first</div>
@@ -282,10 +307,21 @@ dialog h3 { margin: 0 0 6px; font-size: 17px; }
   </div>
 </dialog>
 
+<dialog id="usb">
+  <h3>Use This Device over USB?</h3>
+  <div class="dim" id="usb-what"></div>
+  <div class="dim">ExtendX then switches it to its cable mode whenever it is plugged in.</div>
+  <div class="pills">
+    <button class="pill" id="usb-ignore-btn">Not This One</button>
+    <button class="pill suggested" id="usb-allow-btn">Use over USB</button>
+  </div>
+</dialog>
+
 <dialog id="about">
   <h3>ExtendX</h3>
   <div class="dim">Your Android tablet, as a second screen for this computer.<br>
-    Mirroring works on its own. A separate screen needs a virtual display driver.</div>
+    <span class="windows-only">Mirroring works on its own. A separate screen needs a virtual display driver.</span>
+    <span class="mac-only">Extend or mirror, chosen on the device.</span></div>
   <div class="pills"><button class="pill suggested" onclick="about.close()">Close</button></div>
 </dialog>
 
@@ -293,6 +329,7 @@ dialog h3 { margin: 0 0 6px; font-size: 17px; }
 
 <script>
 const TOKEN = "__TOKEN__";
+const MAC = document.body.dataset.platform === "mac";
 const $ = (id) => document.getElementById(id);
 let state = {}, settings = {}, logLines = [];
 
@@ -333,7 +370,8 @@ function render() {
   } else if (stream) {
     title.textContent = stream.mode === "extend" ? "Extending Your Desktop" : "Mirroring Your Screen";
     sub.textContent = stream.mode === "extend"
-      ? "Drag windows onto the device. Arrange where it sits in Windows display settings."
+      ? "Drag windows onto the device. Arrange where it sits in " +
+        (MAC ? "System Settings › Displays." : "Windows display settings.")
       : "The device shows " + (stream.display || "this screen") + ".";
     $("stats").textContent = `${stream.width}×${stream.height} · up to ${stream.fps} fps · ` +
       `${stream.encoder} · ${stream.capture} · ${stream.link}`;
@@ -434,6 +472,18 @@ function render() {
     pinDialog.close();
     $("pair-pin").textContent = "";
   }
+  const usb = state.usb, usbDialog = $("usb");
+  if (usb && !usbDialog.open) {
+    $("usb-what").textContent = `${usb.name} is plugged in.`;
+    usbDialog.showModal();
+  } else if (!usb && usbDialog.open) {
+    usbDialog.close();
+  }
+  const perms = ready && ready.permissions;
+  if (perms) {
+    $("perm-screen").textContent = perms.screen ? "Allowed" : "Off: the device can't show this Mac";
+    $("perm-input").textContent = perms.input ? "Allowed" : "Off: touches and keys do nothing";
+  }
   if (state.error) toast(state.error), state.error = "";
 }
 
@@ -467,6 +517,15 @@ $("setup-btn").onclick = () => { $("log").style.display = "block"; act("setup");
 $("allow-btn").onclick = () => { $("approve").close(); act("approve"); };
 $("deny-btn").onclick = () => { $("approve").close(); act("deny"); };
 $("cancel-pair-btn").onclick = () => act("deny");
+for (const answer of ["allow", "ignore"]) {
+  $(`usb-${answer}-btn`).onclick = () => {
+    const serial = state.usb && state.usb.serial;
+    state.usb = null; $("usb").close();
+    if (serial) act("usb_" + answer, { serial });
+  };
+}
+$("usb").addEventListener("cancel", () => { state.usb = null; });   // not now: asked again next plug-in
+for (const b of document.querySelectorAll("[data-open]")) b.onclick = () => act("open", { what: b.dataset.open });
 for (const id of ["approve", "pair"]) {
   $(id).addEventListener("cancel", (e) => { e.preventDefault(); act("deny"); });
 }
@@ -522,6 +581,7 @@ feed.onmessage = (e) => {
       state.stream = null; state.approve = null; state.pair = null;
     }
     else if (ev.event === "error") state.error = ev.message || "";
+    else if (ev.event === "usb_device") state.usb = ev;
   }
   render();
 };

@@ -17,3 +17,5 @@ signing.properties
 *.apk
 /host/usb/extendx-usb
 docs/video/build/
+/host/macos/extendx-mac
+/host/macos/extendx-usb

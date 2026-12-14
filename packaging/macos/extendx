@@ -1,0 +1,17 @@
+#!/bin/sh
+# ExtendX on macOS, from this source tree: a Python venv in build/macos, the helpers built
+# on first use. No arguments: the ExtendX window. Arguments: the host in this terminal
+# (see: packaging/macos/extendx --help).
+set -e
+cd "$(dirname "$0")/../.."
+venv=build/macos/venv
+if ! "$venv/bin/python3" -c "import cryptography" 2>/dev/null; then
+    python=$(command -v python3.13 || command -v python3.12 || command -v python3)
+    "$python" -m venv "$venv"
+    "$venv/bin/python3" -m pip install --quiet "cryptography>=43"
+fi
+host/macos/build.sh
+if [ $# -eq 0 ]; then
+    exec "$venv/bin/python3" host/extendx_ui.py
+fi
+exec "$venv/bin/python3" -u host/extendx_mac.py "$@"
