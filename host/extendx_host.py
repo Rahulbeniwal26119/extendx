@@ -477,7 +477,12 @@ class AudioForward:
             if self.previous and _default_sink() == self.node:
                 _set_default_sink(self.previous)
         finally:
-            self.pipeline.set_state(Gst.State.NULL)
+            # Like starting, stopping the speaker can wait for sound that never comes (its
+            # streaming thread sits waiting for a buffer). Never on the caller's thread: that
+            # is the main loop on disconnect, and a stuck main loop leaves the device's
+            # monitor behind.
+            threading.Thread(target=self.pipeline.set_state, args=(Gst.State.NULL,), daemon=True,
+                             name="extendx-sound-stop").start()
 
 
 # --------------------------------------------------------------------------- encoders
