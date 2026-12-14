@@ -344,15 +344,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             Toast.makeText(this, "Files closed on the computer", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!c.canFiles) {
-            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Files need an update on the computer")
-                .setMessage("The ExtendX running on the computer can't open this device's files yet. " +
-                    "Update it, then connect again.")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
+        if (!c.canFiles) return   // the menu only offers it when the computer can
         if (FileServer.hasAccess(this)) {
             c.setFilesShared(true)
             Toast.makeText(this, "Your files open in Files on the computer", Toast.LENGTH_SHORT).show()
@@ -498,7 +490,9 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             actions += "Sound:  ${if (c.soundHere) "This device" else "Computer"}  ›" to { showSoundMenu() }
         }
         actions += "Frame rate:  ${chosenFps()} fps  ›" to { showFrameRateMenu() }
-        actions += "Files on the computer:  ${if (c.filesShared) "On" else "Off"}  ›" to { showFilesMenu() }
+        if (c.canFiles) {   // computers that can't open them (Windows, older ExtendX) don't offer it
+            actions += "Files on the computer:  ${if (c.filesShared) "On" else "Off"}  ›" to { showFilesMenu() }
+        }
         if (c.keysEnabled) {
             actions += "Shortcut bar:  ${barSideLabel(barSide())}  ›" to { showShortcutBarMenu() }
         }
