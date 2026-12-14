@@ -37,10 +37,11 @@ import time
 import gi
 
 import extendx_protocol as protocol
+from extendx_files import DeviceFiles
 from extendx_protocol import (
-    CONFIG_DIR, DEFAULT_PORT, FLAG_AUDIO, FLAG_CURSOR, FLAG_SPRITE, FLAG_THUMB, FLAG_WINDOWS,
-    FRAME_HDR, HEARTBEAT_TIMEOUT, INPUT_FMT, INPUT_LEN, MSG_ACK, MSG_AUDIO, MSG_BYE, MSG_FPS,
-    MSG_KEY, MSG_KEYFRAME, MSG_MODE, MSG_PEN, MSG_PING,
+    CONFIG_DIR, DEFAULT_PORT, FLAG_AUDIO, FLAG_CURSOR, FLAG_FILE, FLAG_SPRITE, FLAG_THUMB,
+    FLAG_WINDOWS, FRAME_HDR, HEARTBEAT_TIMEOUT, INPUT_FMT, INPUT_LEN, MSG_ACK, MSG_AUDIO, MSG_BYE,
+    MSG_FILES, MSG_FPS, MSG_KEY, MSG_KEYFRAME, MSG_MODE, MSG_PEN, MSG_PING,
     MSG_PEN_AXES, MSG_RESIZE, MSG_TOUCH, MSG_WINDOWS, PEN_DOWN, PEN_FLAG_BUTTON1,
     PEN_FLAG_BUTTON2, PEN_FLAG_ERASER, PEN_LEAVE, PEN_MOVE,
     TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, StreamSession, _write_private, computer_name,
@@ -785,6 +786,7 @@ class ClientSession(StreamSession):
         self.share = False          # this device shows its screen here (not the other way)
         self.viewer = None          # ShareViewer: the window that shows it
         self.rxbuf = bytearray()
+        self.files = None           # DeviceFiles: the device's files, when it can share them
 
     def _choose_size(self, w, h):
         # Apps that can rotate ask for a portrait monitor when held upright; older apps'
@@ -1088,9 +1090,29 @@ class ClientSession(StreamSession):
                     self.set_fps(x)
                 elif typ == MSG_RESIZE:
                     self.resize(x, y)
+                elif typ == MSG_FILES:
+                    files = self.files
+                    if files is not None:
+                        threading.Thread(target=files.start if x >= 0.5 else files.stop,
+                                         daemon=True).start()
         except (OSError, GLib.Error, EOFError):
             pass
         self.close()
+
+    # --- the device's files
+    def _send_file(self, payload):
+        if not self.alive or not self.header_sent:
+            raise OSError("not connected")
+        with self.send_lock:
+            self.sock.sendall(struct.pack(FRAME_HDR, len(payload), FLAG_FILE, 0) + payload)
+
+    def _file_reply(self, rid, body):
+        files = self.files
+        if files is not None:
+            files.on_reply(rid, body)
+
+    def _files_changed(self, url):
+        event("files", url=url, device_id=self.device_id, name=getattr(self, "name", ""))
 
     def _key(self, keysym, pressed):
         mon = self.monitor
@@ -1414,10 +1436,13 @@ class ClientSession(StreamSession):
                 except OSError as e:
                     log(f"! pen works as a finger: no access to {UINPUT} ({e.strerror}). "
                         "Install the ExtendX udev rule to enable pressure.")
+            if hello.get("files") and not self.args.no_files:
+                self.files = DeviceFiles(self._send_file, name, log=log, on_change=self._files_changed)
             header = json.dumps({"v": 1, "codec": codec, "width": w, "height": h,
                                  "mode": self.mode_name(), "modes": self.modes(),
                                  "pen": self.pen is not None, "rotate": True, "audio": True,
-                                 "keys": bool(self.monitor and self.monitor.has_input)}) + "\n"
+                                 "keys": bool(self.monitor and self.monitor.has_input),
+                                 "files": self.files is not None}) + "\n"
             # header must go out before any frame or cursor packet
             with self.send_lock:
                 self.sock.sendall(header.encode())
@@ -1571,6 +1596,9 @@ class ClientSession(StreamSession):
         self._release_keys()          # before the monitor (and its input session) goes
         mon, self.monitor = self.monitor, None
         pen, self.pen = self.pen, None
+        files, self.files = self.files, None
+        if files is not None:
+            threading.Thread(target=files.stop, kwargs={"closing": True}, daemon=True).start()
         if pen is not None:
             pen.close()
 
@@ -1786,6 +1814,8 @@ def main():
     ap.add_argument("--no-usb", action="store_true", help="don't use Android devices over the USB cable")
     ap.add_argument("--usb-any", action="store_true",
                     help="use every Android device plugged in by USB, without asking")
+    ap.add_argument("--no-files", action="store_true",
+                    help="don't open devices' files here, even when they share them")
     ap.add_argument("--no-pairing", action="store_true",
                     help="let any device connect without pairing (trusted networks only)")
     ap.add_argument("--events", action="store_true",

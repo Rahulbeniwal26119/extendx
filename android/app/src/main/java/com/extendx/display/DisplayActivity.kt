@@ -127,6 +127,10 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
                 Toast.LENGTH_LONG).show()
             return finish()
         }
+        // Files: answered only while ⚙ › Files is on and Android lets us read storage.
+        var self: StreamClient? = null
+        val files = FileServer(this) { msg -> self?.writeFileAnswer(msg) }
+        files.enabled = prefs.getBoolean(PREF_FILES, false) && FileServer.hasAccess(this)
         client = StreamClient(
             host = if (usb != null) "" else intent.getStringExtra(EXTRA_HOST) ?: return finish(),
             port = intent.getIntExtra(EXTRA_PORT, 7860),
@@ -141,7 +145,8 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             usb = usb,
             mirror = prefs.getBoolean(PREF_MIRROR, false),
             sound = prefs.getBoolean(PREF_SOUND, false),
-        ).also { it.start() }
+            files = files,
+        ).also { self = it; it.start() }
         applyFrameRate(holder, chosenFps())
     }
 
@@ -318,6 +323,78 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             .show()
     }
 
+    // --- this device's files, opened on the computer
+    private fun showFilesMenu() {
+        val c = client ?: return
+        val labels = arrayOf(
+            (if (!c.filesShared) "✓  " else "     ") + "Off",
+            (if (c.filesShared) "✓  " else "     ") + "On   (the computer can open, add and delete files)",
+        )
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Show this device's files on the computer")
+            .setItems(labels) { _, which -> setFiles(which == 1) }
+            .show()
+    }
+
+    private fun setFiles(on: Boolean) {
+        val c = client ?: return
+        prefs.edit().putBoolean(PREF_FILES, on).apply()
+        if (!on) {
+            c.setFilesShared(false)
+            Toast.makeText(this, "Files closed on the computer", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!c.canFiles) {
+            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Files need an update on the computer")
+                .setMessage("The ExtendX running on the computer can't open this device's files yet. " +
+                    "Update it, then connect again.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        if (FileServer.hasAccess(this)) {
+            c.setFilesShared(true)
+            Toast.makeText(this, "Your files open in Files on the computer", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // Android asks the person first. On Android 11+ that is a settings screen: leaving
+        // for it disconnects (like leaving the app always does). Files stay switched on, so
+        // they open on the computer at the next connection.
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Allow access to files")
+            .setMessage(if (Build.VERSION.SDK_INT >= 30)
+                "Android needs you to allow ExtendX to manage all files. Turn on \"Allow access to manage " +
+                    "all files\", then come back and connect again. Your files open on the computer " +
+                    "once you're connected."
+            else "Android asks whether ExtendX may use this device's storage.")
+            .setPositiveButton("Continue") { _, _ ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        startActivity(FileServer.accessSettings(this))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }
+                } else {
+                    requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        android.Manifest.permission.READ_EXTERNAL_STORAGE), REQ_FILES)
+                }
+            }
+            .setNegativeButton("Cancel") { _, _ -> prefs.edit().putBoolean(PREF_FILES, false).apply() }
+            .show()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_FILES) return
+        if (FileServer.hasAccess(this)) {
+            client?.setFilesShared(true)
+        } else {
+            prefs.edit().putBoolean(PREF_FILES, false).apply()
+            Toast.makeText(this, "Files stay off: ExtendX wasn't allowed to use storage", Toast.LENGTH_LONG).show()
+        }
+    }
+
     // --- orientation
     /** Default: follow how the device is held (and the system's rotation lock). */
     private fun orientation(): String = prefs.getString(PREF_ORIENT, "auto") ?: "auto"
@@ -421,6 +498,7 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
             actions += "Sound:  ${if (c.soundHere) "This device" else "Computer"}  ›" to { showSoundMenu() }
         }
         actions += "Frame rate:  ${chosenFps()} fps  ›" to { showFrameRateMenu() }
+        actions += "Files on the computer:  ${if (c.filesShared) "On" else "Off"}  ›" to { showFilesMenu() }
         if (c.keysEnabled) {
             actions += "Shortcut bar:  ${barSideLabel(barSide())}  ›" to { showShortcutBarMenu() }
         }
@@ -1172,6 +1250,8 @@ class DisplayActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listene
         private const val PREF_WIDTH = "res_width"
         private const val PREF_ORIENT = "orientation"
         private const val PREF_SOUND = "sound_here"
+        private const val PREF_FILES = "share_files"
+        private const val REQ_FILES = 41
         private const val PREF_BTN_X = "btn_x"
         private const val PREF_BTN_Y = "btn_y"
         private const val PREF_SHOW_FPS = "show_fps"

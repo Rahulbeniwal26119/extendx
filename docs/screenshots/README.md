@@ -22,6 +22,11 @@ labelled **My Tablet**; the window was rendered in GNOME and given a drop shadow
 
 ![A tablet's screen in a window on the computer](desktop-device-window.webp)
 
+Your device's files in GNOME Files: a real copy of an 11.5 GB video from a Lenovo Tab
+(TB373FU) over the USB cable, while it was also used as a display. The 33.9 MB/s is measured.
+
+![A tablet's storage in GNOME Files, copying at 33.9 MB/s](desktop-device-files.png)
+
 ## Android
 
 | Start screen | Connection instructions |

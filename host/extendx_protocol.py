@@ -54,6 +54,13 @@ PEN_FLAG_ERASER, PEN_FLAG_BUTTON1, PEN_FLAG_BUTTON2 = 1, 2, 4
 MSG_KEY = 11   # action: 1 press / 0 release, x: X keysym (the device's shortcut bar)
 MSG_AUDIO = 12   # x: 1 = play the computer's sound on the device, 0 = on the computer
 MSG_WINDOWS = 13   # send the list of windows the device could show (FLAG_WINDOWS)
+# The device's files (see extendx_files.py). MSG_FILE is the one message with a body: its
+# header is FILE_HDR (type, 0, 0, u32 request id, u32 body length), the same size as the
+# others, and the body follows. Requests go the other way as frames with FLAG_FILE.
+MSG_FILE = 20
+MSG_FILES = 21     # x: 1 = the device shares its files now, 0 = it stopped
+FILE_HDR = ">BBBII"
+FLAG_FILE = 128    # payload: a file request (only to devices that said "files" in their hello)
 # Frames sent but not yet acknowledged by the phone. Bounding this keeps latency low:
 # a slow link drops frames instead of piling them up in socket buffers (bufferbloat).
 MAX_INFLIGHT = 3
@@ -459,13 +466,27 @@ class StreamSession:
             pass
         self.close()
 
+    def _file_reply(self, rid, body):
+        """A file answer from the device (hosts that serve its files override this)."""
+
     def _messages(self, rest):
         """Reassemble input across encrypted records and consume transport messages."""
-        buf = rest
+        buf = bytearray(rest)
+        pos = 0
         while self.alive:
-            while self.alive and len(buf) >= INPUT_LEN:
-                message = struct.unpack_from(INPUT_FMT, buf)
-                buf = buf[INPUT_LEN:]
+            while self.alive and len(buf) - pos >= INPUT_LEN:
+                if buf[pos] == MSG_FILE:
+                    _, _, _, rid, length = struct.unpack_from(FILE_HDR, buf, pos)
+                    if length > 64 << 20:
+                        raise ConnectionError("corrupt message from the device")
+                    if len(buf) - pos < INPUT_LEN + length:
+                        break
+                    body = bytes(buf[pos + INPUT_LEN:pos + INPUT_LEN + length])
+                    pos += INPUT_LEN + length
+                    self._file_reply(rid, body)
+                    continue
+                message = struct.unpack_from(INPUT_FMT, buf, pos)
+                pos += INPUT_LEN
                 if message[0] == MSG_BYE:
                     return
                 if message[0] == MSG_ACK:
@@ -476,7 +497,9 @@ class StreamSession:
                         self.cv.notify()
                 else:
                     yield message
-            chunk = self.sock.recv(4096)
+            del buf[:pos]
+            pos = 0
+            chunk = self.sock.recv(1 << 16)
             if not chunk:
                 break
             self.last_rx = time.monotonic()

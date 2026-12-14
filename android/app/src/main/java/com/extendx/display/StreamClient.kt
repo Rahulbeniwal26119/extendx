@@ -30,7 +30,10 @@ import kotlin.concurrent.thread
  *              9 pen (action, flags, x, y),
  *              10 pen axes (action = tilt x, slot = tilt y in degrees, x = pressure); 10 precedes 9,
  *              11 key (action 1 press / 0 release, x = X keysym)), 12 sound, 13 window list,
+ *              21 files shared (x = 1 on / 0 off),
  *              u8 action, u8 slot, f32 x, f32 y
+ *           or 20 a file answer: u8 type, u8 0, u8 0, u32 id, u32 length, then the answer
+ *   <- frames with flag 128 are file requests (FileServer; only if our hello said "files")
  *      Every received frame is acked; the host keeps at most a few frames in flight,
  *      so a slow link drops frames instead of building up seconds of lag.
  */
@@ -51,6 +54,8 @@ class StreamClient(
     private val mirror: Boolean = false,
     /** Play the computer's sound here (it can be switched while connected). */
     private val sound: Boolean = false,
+    /** Answers the computer's file requests (null: this device never offers its files). */
+    private val files: FileServer? = null,
 ) {
     /** Keys from pairing, one per computer. */
     interface PairingStore {
@@ -144,6 +149,19 @@ class StreamClient(
     /** The computer accepts keys from the shortcut bar. */
     @Volatile var keysEnabled = false
         private set
+    /** The computer can open this device's files (newer hosts only). */
+    @Volatile var canFiles = false
+        private set
+    /** This device's files are open on the computer (as last asked). */
+    val filesShared: Boolean get() = files?.enabled == true
+
+    /** Share this device's files with the computer, or stop. */
+    fun setFilesShared(on: Boolean) {
+        val f = files ?: return
+        f.enabled = on
+        if (canFiles) send(FileServer.MSG_FILES, 0, 0, if (on) 1f else 0f, 0f)
+    }
+
     /** The computer knows about pens at all (it says whether pressure works). */
     @Volatile var penKnown = false
         private set
@@ -221,6 +239,13 @@ class StreamClient(
         send(8, 0, 0, 2f, index.toFloat())
     }
 
+    /** A file answer, from FileServer's threads. Each write is one encrypted record, so it
+     *  never splits another message; touches and acks slip in between answers. */
+    internal fun writeFileAnswer(msg: ByteArray) {
+        if (!running) throw IOException("closed")
+        (out ?: throw IOException("not connected")).write(msg)
+    }
+
     private fun send(type: Int, action: Int, slot: Int, x: Float, y: Float) {
         if (!running) return
         val msg = ByteBuffer.allocate(11).order(ByteOrder.BIG_ENDIAN)
@@ -250,6 +275,7 @@ class StreamClient(
                 .put("pen", true)   // we send pen pressure and tilt when the computer allows it
                 .put("rotate", true) // an upright size means a portrait monitor
                 .put("audio", if (sound) "on" else "off")   // we can play the computer's sound
+            if (files != null) hello.put("files", true)     // we can answer file requests
             val header = conn.open(hello)
             out = conn.output
             val input = DataInputStream(BufferedInputStream(conn.input, 1 shl 16))
@@ -262,6 +288,8 @@ class StreamClient(
             canAudio = header.optBoolean("audio", false)
             keysEnabled = header.optBoolean("keys", false)
             penEnabled = header.optBoolean("pen", false)
+            canFiles = files != null && header.optBoolean("files", false)
+            if (canFiles && files!!.enabled) send(FileServer.MSG_FILES, 0, 0, 1f, 0f)
             val modes = header.optJSONArray("modes")?.let { m -> (0 until m.length()).map { m.optString(it) } }
                 ?: emptyList()
             canMirror = "mirror" in modes
@@ -288,6 +316,11 @@ class StreamClient(
                 input.readFully(frame, 0, len)
                 receivedBytes.addAndGet(len + 13L)
 
+                // A file request: answered from FileServer's own threads, never acked.
+                if ((flags and FileServer.FLAG_FILE) != 0) {
+                    files?.handle(frame, len)
+                    continue
+                }
                 // The computer's sound: never acked, never waits behind video.
                 if ((flags and FLAG_AUDIO) != 0) {
                     if (soundHere) (player ?: AudioPlayer().also { player = it }).write(frame, 0, len)
@@ -395,6 +428,7 @@ class StreamClient(
             running = false
             conn.close()
             sender.shutdownNow()
+            files?.close()
             stopDecoder()
             player?.close()
             player = null

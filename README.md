@@ -49,6 +49,7 @@ supports a smaller set of features; see the [Windows comparison](#windows-develo
 | Pen with pressure | A stylus draws with pressure and tilt, hovers, and uses its buttons and eraser; resting your palm is ignored. Tested with Xournal++. The `.deb` sets this up; from source, click **Enable…** next to **Pen Pressure** once. |
 | Adjustable picture | Change resolution and frame rate from the Android app, within your device's supported settings. |
 | Sound on the device | Hear the computer's sound on your phone or tablet: **⚙ → Sound → This device**. While it's on, ExtendX is the computer's speaker; your usual speaker comes back when you switch back or disconnect. Works when extending and mirroring. |
+| Your device's files on the computer | Open your phone or tablet's storage in Files on the computer while it's connected, over the same USB cable or Wi-Fi: browse, open, copy both ways, rename and delete. Turn it on with **⚙ → Files on the computer**. See [Open your device's files](#open-your-devices-files-on-the-computer). |
 | GNOME Helper | An optional add-on for GNOME that comes with ExtendX. It keeps the pointer visible on your device, puts windows back on your device when it reconnects, and lets you show just one window on it. Turn it on once: see [step 4](#4-turn-on-gnome-helper-recommended). |
 | Portrait or landscape | Hold the device upright for a tall display, good for documents, code and chat. It turns automatically; to keep one shape, choose **⚙ → Orientation**. |
 | Local and open source | No account, cloud service, or internet connection required. GPL-3.0-or-later. |
@@ -343,6 +344,31 @@ prints anything other than `null`, put that list, a colon, then
 **Settings → Accessibility** instead. Otherwise your other accessibility services are turned
 off. Uninstalling ExtendX forgets all of these settings.
 
+### Open your device's files on the computer
+
+While your device is connected as a display, its storage can open in **Files** on the
+computer, over the same cable or Wi-Fi and the same encrypted connection. The display keeps
+working while you copy.
+
+<p align="center">
+  <img src="docs/screenshots/desktop-device-files.png" width="760" alt="GNOME Files showing a tablet's storage (Alarms, Android, DCIM, Documents, Download and more) as a location in the sidebar, while copying an 11.5 GB video from it at 33.9 MB/s">
+</p>
+
+1. On the device, tap **⚙ → Files on the computer → On**.
+2. The first time, Android asks you to allow ExtendX to **manage all files** (Android 11 or
+   newer). Turn it on, come back, and connect again.
+3. Your device's storage opens in **Files** on the computer, and **Open Device Files**
+   appears in the ExtendX window. Browse, open, drag files in or out, rename and delete.
+
+Turn it off from the same menu, or disconnect: the location goes away from Files. Files
+copied to the device show up in its Gallery and other apps right away. Deleting from the
+computer deletes for good; there is no trash on the device. Copies run at about 34 MB/s
+over a USB 2.0 cable, a little below the cable's limit, since the picture shares it.
+
+Only this computer can open the files: they are served on `127.0.0.1` at an address with a
+random secret, made new for each connection. To never offer devices' files on this computer,
+start the host with `--no-files`.
+
 ## Screenshots
 
 <table>
@@ -369,6 +395,10 @@ off. Uninstalling ExtendX forgets all of these settings.
     <td align="center"><img src="docs/screenshots/desktop-sharing.png" width="280" alt="The ExtendX desktop app showing My Tablet: 2944 × 1840, H.264 High, via USB cable, 60 fps, with a Stop Showing button"></td>
     <td align="center"><img src="docs/screenshots/desktop-device-window.webp" width="560" alt="A window on the Ubuntu desktop showing an Android tablet's home screen at its full 2944 × 1840 resolution"></td>
   </tr>
+  <tr><th colspan="2">Your tablet's files in GNOME Files, copying at 33.9 MB/s over the USB cable</th></tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/desktop-device-files.png" width="640" alt="GNOME Files showing a tablet's storage as a sidebar location while copying an 11.5 GB video from it at 33.9 MB/s"></td>
+  </tr>
   <tr><th colspan="2">Show one window: pick it from previews of your open windows</th></tr>
   <tr>
     <td colspan="2" align="center"><img src="docs/screenshots/android-window-picker.jpg" width="640" alt="The Android app's window picker: previews of the computer's open windows, including Visual Studio Code, a browser on the ExtendX GitHub page, a terminal and the ExtendX desktop app"></td>
@@ -378,7 +408,8 @@ off. Uninstalling ExtendX forgets all of these settings.
 Desktop screenshots use demo data; performance counters are illustrative, not benchmarks.
 Android screens were captured from the app; the pen screenshot is a live capture from a
 Lenovo Tab (TB373FU) over USB, as is the portrait terminal. The device window shows that
-tablet's real home screen, played through the ExtendX viewer. See the [full gallery and image credits](docs/screenshots/README.md).
+tablet's real home screen, played through the ExtendX viewer. The Files screenshot is a real
+copy from that tablet over USB; its speed is measured, not illustrative. See the [full gallery and image credits](docs/screenshots/README.md).
 
 ## Frequently asked questions
 

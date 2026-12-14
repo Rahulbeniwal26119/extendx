@@ -28,7 +28,7 @@ relevant to your change:
 
 ```bash
 host/capture/build.sh
-python3 -m py_compile host/extendx_protocol.py host/extendx_host.py host/extendx_app.py host/extendx_viewer.py
+python3 -m py_compile host/extendx_protocol.py host/extendx_files.py host/extendx_host.py host/extendx_app.py host/extendx_viewer.py
 packaging/build-deb.sh
 ```
 

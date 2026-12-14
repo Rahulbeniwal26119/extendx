@@ -93,6 +93,31 @@ the person turns on, turns them into gestures, global actions (Back, Home, …) 
 monitor is added on the computer, and a shown device doesn't replace the device used as a
 display.
 
+## The device's files on the computer
+
+```text
+GNOME Files ──dav://──► extendx_files.py ══ the display's session ══► FileServer.kt ──► storage
+   (gvfs)    127.0.0.1   WebDAV server      (USB cable or Wi-Fi,       (Android)
+                                             encrypted)
+```
+
+A device whose hello says `"files": true` can serve its storage over the display's session.
+When the person turns it on (`MSG_FILES`), [extendx_files.py](../host/extendx_files.py) starts
+a small WebDAV server on `127.0.0.1` with a random token in every path, and asks gvfs to mount
+it, so it appears in GNOME Files. Each WebDAV request becomes requests to the device: frames
+with `FLAG_FILE` carry a JSON request (and the bytes of a write); the device answers with
+`MSG_FILE`, the one device-to-computer message with a body. Files are copied in 256 KiB
+pieces, short enough that a piece never holds up the picture for long, with eight in flight
+each way. Uploads go to a hidden `.extendx-part` file that is renamed into place at the end,
+so an interrupted copy never leaves half a file under the real name.
+
+On Android 11 and newer, shared storage goes through the media provider, which makes every
+open and lookup cost milliseconds. `FileServer` therefore keeps files open between pieces
+(and reads and writes them by position, from four threads at once), answers "what is this"
+with a single `stat()`, and checks paths by their parts rather than on disk. That took a copy
+from about 12 MB/s to about 34 MB/s over USB 2.0, close to what the cable carries next to the
+video.
+
 | Path | Purpose |
 | --- | --- |
 | [`host/`](../host/) | Shared protocol, Windows display control, Windows and GNOME hosts, Linux desktop app and native helpers |

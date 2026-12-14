@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Your device's files on the computer.** While your phone or tablet is connected as a
+  display, its storage can open in **Files** on the computer, over the same USB cable or
+  Wi-Fi and the same encryption: browse, open, copy both ways, rename and delete. Turn it on
+  with **⚙ → Files on the computer** (Android asks once to allow access to all files).
+  The ExtendX window gets an **Open Device Files** button. About 34 MB/s over USB 2.0,
+  while the display keeps working. Update both apps.
+
+### Fixed
+
+- **Disconnecting with sound on the device could leave the device's monitor behind.**
+  Stopping the sound could hang when nothing was playing, and that held up removing the
+  monitor until ExtendX was restarted.
+
 ## 0.5.0
 
 ### New

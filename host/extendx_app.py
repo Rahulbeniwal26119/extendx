@@ -289,6 +289,11 @@ class MainWindow(Adw.ApplicationWindow):
         self.display_btn.add_css_class("flat")
         self.display_btn.connect("clicked", lambda *_: app.open_display_settings())
         hero.append(self.display_btn)
+        # The device's files, once it shares them (⚙ › Files on the device).
+        self.files_btn = Gtk.Button(label="Open Device Files", halign=Gtk.Align.CENTER, visible=False)
+        self.files_btn.add_css_class("flat")
+        self.files_btn.connect("clicked", lambda *_: app.open_device_files())
+        hero.append(self.files_btn)
         page.append(hero)
 
         # --- how to connect
@@ -485,6 +490,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.disc_btn.set_visible(state == "connected")
         self.share_btn.set_visible(sharing)
         self.display_btn.set_visible(state == "connected")
+        self.files_btn.set_visible(state == "connected" and bool(self.app.files_url))
 
 
 # --------------------------------------------------------------------------- application
@@ -501,6 +507,7 @@ class ExtendXApp(Adw.Application):
         self.state = "off"
         self.device = None          # dict from the "connecting" event
         self.shared = None          # a device showing its screen here ("share_started" event)
+        self.files_url = None       # dav:// address of the connected device's files, while shared
         self.pending_restart = False
         self.stopping = False
         self.pair_dialog = None
@@ -632,12 +639,19 @@ class ExtendXApp(Adw.Application):
             if self.device and ev.get("address") == self.device.get("address"):
                 name = self.device.get("name", "Device")
                 self.device = None
+                self.files_url = None
                 self.clear_notifications("connected")
                 self.set_state("waiting")
                 self.win.toast(f"{name} disconnected")
                 if self.pending_restart:
                     self.pending_restart = False
                     self.restart_if_idle()
+        elif kind == "files":
+            if self.device is not None and ev.get("device_id") == self.device.get("device_id"):
+                self.files_url = ev.get("url")
+                self.render()
+                if self.files_url:
+                    self.win.toast(f"{ev.get('name') or 'The device'}'s files are open in Files")
         elif kind == "share_started":
             self.shared = dict(ev)
             self.render()
@@ -907,6 +921,11 @@ class ExtendXApp(Adw.Application):
         self.win.refresh_windows_ext()
         self.win.toast("GNOME Helper is on" if windows_ext_state() == "on" else
                        "Log out and back in once to finish turning on GNOME Helper")
+
+    def open_device_files(self):
+        if self.files_url:
+            subprocess.Popen(["gio", "open", self.files_url], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def open_display_settings(self):
         for cmd in (["gnome-control-center", "display"], ["gnome-control-center", "displays"]):
