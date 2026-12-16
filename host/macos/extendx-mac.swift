@@ -303,9 +303,16 @@ final class Encoder {
 
 // MARK: - pointer
 
+// (interval, leeway). While still, the looser timer lets macOS batch wakeups and idle.
+let POINTER_MOVING_PACE: (DispatchTimeInterval, DispatchTimeInterval) = (.milliseconds(8), .milliseconds(1))
+let POINTER_STILL_PACE: (DispatchTimeInterval, DispatchTimeInterval) = (.milliseconds(50), .milliseconds(10))
+let POINTER_STILL_AFTER = 1.0   // seconds without a move before polling slowly
+
 /// Where the pointer is on the captured display, and what it looks like, for the device to
-/// draw. Positions go out at 120 Hz whenever they change; the shape is checked 30 times a
-/// second. Runs on the main thread (AppKit draws the cursor's image).
+/// draw. Polled at 120 Hz while it moves and 20 Hz once it has been still for a second, so a
+/// resting pointer doesn't keep the Mac awake; positions go out whenever they change, and the
+/// shape is checked every fourth poll. An event tap would need no polling at all, but also
+/// Accessibility access. Runs on the main thread (AppKit draws the cursor's image).
 final class Pointer {
     private let display: CGDirectDisplayID
     private let size: (w: Int, h: Int)
@@ -315,6 +322,8 @@ final class Pointer {
     private var lastShape = Data()
     private var tick = 0
     private var timer: DispatchSourceTimer?
+    private var moving = true
+    private var movedAt = 0.0
     var moves: UInt32 = 0
 
     init(display: CGDirectDisplayID, width: Int, height: Int) {
@@ -324,10 +333,16 @@ final class Pointer {
 
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(8), leeway: .milliseconds(1))
         timer.setEventHandler { [weak self] in self?.poll() }
-        timer.resume()
         self.timer = timer
+        pace(moving: true)
+        timer.resume()
+    }
+
+    private func pace(moving: Bool) {
+        self.moving = moving
+        let (every, leeway) = moving ? POINTER_MOVING_PACE : POINTER_STILL_PACE
+        timer?.schedule(deadline: .now() + every, repeating: every, leeway: leeway)
     }
 
     func stop() {
@@ -350,8 +365,13 @@ final class Pointer {
         if inside {
             state = (Int32(((at.x - bounds.minX) * sx).rounded()), Int32(((at.y - bounds.minY) * sy).rounded()), 1)
         }
-        if let last, last == state { return }
+        if let last, last == state {
+            if moving && now - movedAt > POINTER_STILL_AFTER { pace(moving: false) }
+            return
+        }
         last = state
+        movedAt = now
+        if !moving { pace(moving: true) }
         moves &+= 1
         emit(MSG_CURSOR, le(state.0) + le(state.1) + Data([state.2]))
     }
