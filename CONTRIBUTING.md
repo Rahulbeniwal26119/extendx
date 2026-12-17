@@ -40,8 +40,10 @@ cd android
 ```
 
 Debug builds do not need a release key. For signed builds, see [Signing](docs/SIGNING.md).
-CI builds both platforms on Ubuntu 24.04. A successful build does not replace checking the
-affected behavior on a GNOME Wayland desktop and a real Android device.
+CI builds Linux and Android on Ubuntu and checks the Windows and macOS hosts on their
+respective platforms. See the [macOS checks](docs/BUILDING.md#macos-host-experimental)
+to run the generated video tests locally. Check the affected behavior on the target desktop
+and a real Android device too.
 
 Keep pull requests small. Explain the trigger, resulting behavior, and validation. For
 streaming changes, check connection, reconnection, resize, and disconnect using the affected

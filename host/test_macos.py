@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import signal
 import socket
 import struct
 import sys
@@ -139,6 +140,41 @@ class GestureTests(unittest.TestCase):
         self.assertEqual(self.i.events[-1], ("key", 0x37, False, 0))
 
 
+class HelperTests(unittest.TestCase):
+    def test_disconnect_wakes_watchdog_and_stats_threads(self):
+        session = mac.MacSession(Mock(), ("127.0.0.1", 0), SimpleNamespace(stats=False))
+        workers = [threading.Thread(target=task, daemon=True) for task in (session._watchdog, session._stats_loop)]
+        for worker in workers:
+            worker.start()
+        session.close()
+        for worker in workers:
+            worker.join(0.5)
+            self.assertFalse(worker.is_alive())
+
+    def test_finish_closes_all_pipes_even_if_the_helper_needs_killing(self):
+        for command, args, expected in (("/bin/cat", [], 0), ("/bin/sleep", ["30"], -signal.SIGKILL)):
+            with self.subTest(command=command), patch.object(mac, "HELPER", command):
+                p = mac.spawn(*args)
+                mac.finish(p, timeout=0.2)
+                self.assertEqual(p.returncode, expected)
+                self.assertTrue(p.stdin.closed)
+                self.assertTrue(p.stdout.closed)
+                self.assertTrue(p.stderr.closed)
+
+    def test_audio_helper_exiting_on_its_own_releases_pipes(self):
+        session = mac.MacSession(Mock(), ("127.0.0.1", 0), SimpleNamespace())
+        self.addCleanup(session.close)
+        session._send_unacked = Mock()
+        with patch.object(mac, "HELPER", "/bin/echo"):
+            session.audio = p = mac.spawn("1234567")  # two stereo frames including the newline
+        session._read_audio(p)
+        session._send_unacked.assert_called_once_with(b"1234567\n", protocol.FLAG_AUDIO)
+        self.assertIsNone(session.audio)
+        self.assertTrue(p.stdin.closed)
+        self.assertTrue(p.stdout.closed)
+        self.assertTrue(p.stderr.closed)
+
+
 class WindowTests(unittest.TestCase):
     """The ExtendX window's server, on a Mac."""
 
@@ -200,10 +236,11 @@ class SessionTests(unittest.TestCase):
         real_spawn = mac.spawn
         self.enterContext(patch.object(mac, "spawn", lambda *a: real_spawn(*a, *(
             ["--source", "pattern"] if a[0] == "capture" else []))))
-        self.args = SimpleNamespace(max_width=2560, bitrate=4000, fps=60, no_input=True, mirror=True,
+        self.pair_key = None
+        self.args = SimpleNamespace(max_width=2560, bitrate=4000, fps=60, no_input=True, mirror=False,
                                     mirror_display=0, stats=False)
 
-    def connect(self):
+    def connect(self, mode="mirror"):
         server, self.client = socket.socketpair()
         self.client.settimeout(15)
         self.session = mac.MacSession(server, ("127.0.0.1", 0), self.args)
@@ -222,19 +259,28 @@ class SessionTests(unittest.TestCase):
                                                    serialization.PublicFormat.SubjectPublicKeyInfo)
         commit = hashlib.sha256(public).hexdigest()
         send({"auth": True, "enc": 2, "device_id": "test", "commit": commit, "codecs": ["h264"], "cursor": True,
-              "mode": "mirror", "rotate": True, "width": 800, "height": 600, "acks": True, "heartbeat": True,
+              "mode": mode, "rotate": True, "width": 800, "height": 600, "acks": True, "heartbeat": True,
               "fps": 30})
         greeting = json.loads(reader.readline())
         peer = base64.b64decode(greeting["pub"])
         secret = private.exchange(ec.ECDH(), serialization.load_der_public_key(peer))
         transcript = protocol.transcript("test", greeting["host_id"], greeting["nonce"], commit, peer, public)
-        send({"pub": base64.b64encode(public).decode()})
-        self.assertEqual(json.loads(reader.readline())["auth"], "pin")
-        send({"confirm": protocol.pair_confirm(secret, transcript)})
-        self.assertEqual(json.loads(reader.readline())["auth"], "paired")
-        rx, tx = protocol.session_keys(secret, protocol.new_pairing_key(secret, transcript), transcript)
+        self.assertEqual(greeting["known"], self.pair_key is not None)
+        pub = base64.b64encode(public).decode()
+        if self.pair_key is None:
+            send({"pub": pub})
+            self.assertEqual(json.loads(reader.readline())["auth"], "pin")
+            send({"confirm": protocol.pair_confirm(secret, transcript)})
+            self.assertEqual(json.loads(reader.readline())["auth"], "paired")
+            self.pair_key = protocol.new_pairing_key(secret, transcript)
+        else:
+            send({"pub": pub, "proof": protocol.auth_proof(self.pair_key, transcript)})
+            self.assertEqual(json.loads(reader.readline())["auth"], "ok")
+        rx, tx = protocol.session_keys(secret, self.pair_key, transcript)
         self.stream = protocol.SecureSocket(self.client, tx, rx)
-        return json.loads(self.stream.recv(4096))
+        header = json.loads(self.stream.recv(4096))
+        self.assertNotIn("error", header)
+        return header
 
     def control(self, kind, x=0.0, y=0.0):
         self.stream.sendall(struct.pack(protocol.INPUT_FMT, kind, 0, 0, x, y))
@@ -247,9 +293,47 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(len(data), 13 + length)
             if flags & (protocol.FLAG_CURSOR | protocol.FLAG_SPRITE):
                 continue
-            if not flags & protocol.FLAG_CONFIG:
-                self.control(protocol.MSG_ACK)
+            self.control(protocol.MSG_ACK)  # Android acknowledges both video and size changes.
             return flags, data[13:]
+
+    def expect_resize(self, width, height):
+        deadline = time.monotonic() + 5
+        while True:
+            flags, data = self.packet()
+            if flags & protocol.FLAG_CONFIG:
+                break
+            self.assertLess(time.monotonic(), deadline)
+        size = json.loads(data)
+        self.assertEqual((size["width"], size["height"]), (width, height))
+        self.assertTrue(self.packet()[0] & protocol.FLAG_KEYFRAME)
+        self.assertEqual(self.session.stream_size, (width, height))
+
+    def disconnect(self):
+        capture = self.session.capture
+        self.control(protocol.MSG_BYE)
+        self.assert_stopped(capture)
+
+    def assert_stopped(self, capture):
+        self.worker.join(5)
+        self.assertFalse(self.worker.is_alive())
+        self.assertIsNotNone(capture.poll())
+        self.assertTrue(capture.stdin.closed)
+        self.assertTrue(capture.stdout.closed)
+        self.assertTrue(capture.stderr.closed)
+
+    def test_silent_device_is_disconnected_without_a_goodbye(self):
+        disconnected = threading.Event()
+
+        def observe(kind, **details):
+            if kind == "disconnected":
+                disconnected.set()
+
+        # Losing the device over a USB bridge need not close the socket.
+        with patch.object(mac, "event", observe), patch.object(protocol, "HEARTBEAT_TIMEOUT", 0.2):
+            self.connect()
+            capture = self.session.capture
+            self.assertTrue(disconnected.wait(5))
+            self.assert_stopped(capture)
 
     def test_mirror_session_streams_resizes_and_ends(self):
         header = self.connect()
@@ -261,20 +345,44 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(data[:4], b"\0\0\0\1")
         self.assertEqual(data[4] & 0x1F, 7)              # SPS first: a decoder can start here
         self.control(protocol.MSG_RESIZE, 1000, 700)
-        while not (flags := self.packet()[0]) & protocol.FLAG_CONFIG:
-            pass
-        flags, data = self.packet()
-        self.assertTrue(flags & protocol.FLAG_KEYFRAME)
-        self.assertEqual(self.session.stream_size, (1000, 700))
+        self.expect_resize(1000, 700)
         self.control(protocol.MSG_KEYFRAME)
         deadline = time.monotonic() + 3
         while not self.packet()[0] & protocol.FLAG_KEYFRAME:
             self.assertLess(time.monotonic(), deadline)
-        capture = self.session.capture
-        self.control(protocol.MSG_BYE)
-        self.worker.join(5)
-        self.assertFalse(self.worker.is_alive())
-        self.assertIsNotNone(capture.poll())             # the helper is gone with the session
+        self.disconnect()
+
+    def test_paired_reconnect_in_extend_mode_rotates_and_switches_to_mirror(self):
+        self.connect()
+        self.disconnect()
+        # The pattern needs only the requested size, so no real display is added.
+        with patch.object(mac.MacSession, "_display_at", return_value=42) as display:
+            self.assertEqual(self.connect("extend")["mode"], "extend")
+            display.assert_called_once_with(800, 600)
+            self.control(protocol.MSG_RESIZE, 600, 800)
+            self.expect_resize(600, 800)
+            display.assert_called_with(600, 800)
+            self.control(protocol.MSG_MODE, 1)
+            self.expect_resize(800, 600)
+            self.control(protocol.MSG_MODE, 0)
+            self.expect_resize(600, 800)
+            self.disconnect()
+
+    def test_capture_restart_releases_the_old_pipes_and_resumes_video(self):
+        self.connect()
+        self.packet()
+        old = self.session.capture
+        old.kill()
+        deadline = time.monotonic() + 10
+        while True:
+            flags, _ = self.packet()
+            if self.session.capture is not old and flags & protocol.FLAG_KEYFRAME:
+                break
+            self.assertLess(time.monotonic(), deadline)
+        self.assertTrue(old.stdin.closed)
+        self.assertTrue(old.stdout.closed)
+        self.assertTrue(old.stderr.closed)
+        self.disconnect()
 
 
 if __name__ == "__main__":

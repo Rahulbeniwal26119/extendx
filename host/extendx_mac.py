@@ -366,12 +366,21 @@ class Input:
 
 
 # --------------------------------------------------------------------------- the helper
+def helper_lines(pipe):
+    """A helper can be stopped while this thread is still reading its last lines."""
+    try:
+        with pipe:
+            yield from pipe
+    except ValueError:  # finish() closed the pipe
+        return
+
+
 def spawn(*args):
     p = subprocess.Popen([HELPER, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE)   # buffered: read(n) returns n bytes
 
     def relay():
-        for line in p.stderr:
+        for line in helper_lines(p.stderr):
             log("  [mac]", line.decode(errors="replace").strip().removeprefix("extendx-mac: "))
     threading.Thread(target=relay, daemon=True).start()
     return p
@@ -387,7 +396,7 @@ def tell(p, line):
 
 
 def finish(p, timeout=3.0):
-    """Close the helper's stdin (it exits on EOF) and wait; kill it if it hangs."""
+    """Signal EOF, kill a stuck helper if necessary, then release its pipes."""
     try:
         p.stdin.close()
     except OSError:
@@ -397,6 +406,8 @@ def finish(p, timeout=3.0):
     except subprocess.TimeoutExpired:
         p.kill()
         p.wait()
+    p.stdout.close()
+    p.stderr.close()
 
 
 class MacSession(StreamSession):
@@ -405,6 +416,7 @@ class MacSession(StreamSession):
         self.on_ready = None
         self.codec = "h264"
         self.lock = threading.RLock()   # display and capture changes, one at a time
+        self.stopped = threading.Event()   # wake the watchdog and stats loop on disconnect
         self.capture = None             # extendx-mac capture, for the whole session
         self.display = None             # extendx-mac display, while extending
         self.display_lines = None       # its answers
@@ -478,9 +490,9 @@ class MacSession(StreamSession):
                     self.helper_stats = tuple(a + b for a, b in zip(self.helper_stats, s))
         except (OSError, ValueError):
             pass
-        code = p.wait()
+        finish(p)
         if p is self.capture and self.alive:
-            threading.Thread(target=self._capture_ended, args=(p, code), daemon=True).start()
+            threading.Thread(target=self._capture_ended, args=(p, p.returncode), daemon=True).start()
 
     def _capture_ended(self, p, code):
         log(f"! capture helper stopped (exit {code})")
@@ -526,9 +538,10 @@ class MacSession(StreamSession):
             self.display_lines = lines = queue.Queue()
 
             def read():
-                for line in p.stdout:
+                for line in helper_lines(p.stdout):
                     lines.put(line)
                 lines.put(None)
+                finish(p)
             threading.Thread(target=read, daemon=True).start()
         elif not tell(self.display, f"size {w} {h} {self.fps}"):
             raise RuntimeError("the virtual display stopped")
@@ -629,11 +642,11 @@ class MacSession(StreamSession):
                 event("audio", on=False)
 
     def _read_audio(self, p):
-        fd, pending = p.stdout.fileno(), b""
+        pending = b""
         while True:
             try:
-                data = os.read(fd, AUDIO_CHUNK)
-            except OSError:
+                data = p.stdout.read1(AUDIO_CHUNK)
+            except (OSError, ValueError):
                 break
             if not data:
                 break
@@ -641,10 +654,11 @@ class MacSession(StreamSession):
             whole = len(pending) - len(pending) % AUDIO_FRAME   # the device plays whole frames
             self._send_unacked(pending[:whole], FLAG_AUDIO)
             pending = pending[whole:]
+        finish(p)
         with self.audio_lock:
             if p is self.audio:     # it stopped by itself: no permission, or no output device
                 self.audio = None
-                log(f"! sound on the device stopped (exit {p.wait()})")
+                log(f"! sound on the device stopped (exit {p.returncode})")
                 event("audio", on=False)
 
     # --- the session
@@ -675,8 +689,7 @@ class MacSession(StreamSession):
         self.close()
 
     def _watchdog(self):
-        while self.alive:
-            time.sleep(1)
+        while not self.stopped.wait(1):
             # The app pings every second. Silence means it's gone without saying bye
             # (killed, crashed); over a USB cable nothing else would tell us.
             if self.heartbeat and time.monotonic() - self.last_rx > protocol.HEARTBEAT_TIMEOUT:
@@ -694,8 +707,7 @@ class MacSession(StreamSession):
 
     def _stats_loop(self):
         period = 2 if protocol.EVENTS else 5
-        while self.alive:
-            time.sleep(period)
+        while not self.stopped.wait(period):
             st, rtt = self.stats, list(self.rtt)
             self.rtt.clear()
             rtt_avg = round(sum(rtt) / len(rtt), 1) if rtt else None
@@ -783,6 +795,7 @@ class MacSession(StreamSession):
     def close(self):
         if not self._close_transport():
             return
+        self.stopped.set()
         if self.input is not None:
             self.input.release()
         self.set_audio(False)
@@ -911,7 +924,7 @@ class UsbWatcher:
         self.bridges[d["location"]] = p
 
         def relay():
-            for line in p.stderr:
+            for line in helper_lines(p.stderr):
                 log("  [usb]", line.rstrip())
         threading.Thread(target=relay, daemon=True).start()
 

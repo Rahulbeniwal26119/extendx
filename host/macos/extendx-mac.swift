@@ -207,13 +207,20 @@ final class Encoder {
     private(set) var encoded: UInt32 = 0
 
     init(width: Int, height: Int, fps: Int, kbps: Int) {
-        let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue] as CFDictionary
         var made: VTCompressionSession?
-        let status = VTCompressionSessionCreate(
-            allocator: nil, width: Int32(width), height: Int32(height),
-            codecType: kCMVideoCodecType_H264, encoderSpecification: spec,
-            imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil,
-            refcon: nil, compressionSessionOut: &made)
+        func create(_ spec: CFDictionary?) -> OSStatus {
+            VTCompressionSessionCreate(
+                allocator: nil, width: Int32(width), height: Int32(height),
+                codecType: kCMVideoCodecType_H264, encoderSpecification: spec,
+                imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil,
+                refcon: nil, compressionSessionOut: &made)
+        }
+        var status = create([kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue] as CFDictionary)
+        if status != noErr && opts["source"] == "pattern" {
+            // A virtual test machine may have only the software encoder.
+            log("low-latency H.264 unavailable (\(status)), using the default encoder for the test pattern")
+            status = create(nil)
+        }
         guard status == noErr, let made else { fail("no H.264 encoder (\(status))", 6) }
         session = made
         let props: [CFString: Any] = [

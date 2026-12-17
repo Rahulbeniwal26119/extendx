@@ -54,6 +54,28 @@ jobs:
           path: dist/ExtendX-Setup-*.exe
           if-no-files-found: error
 
+  macos:
+    name: macOS host + app
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build and verify the app
+        run: |
+          packaging/macos/build-app.sh
+          plutil -lint build/macos/ExtendX.app/Contents/Info.plist
+          codesign --verify --strict build/macos/ExtendX.app
+      - name: Build helpers and prepare the Python environment
+        run: |
+          packaging/macos/extendx --help
+          test -x host/macos/extendx-mac
+          test -x host/macos/extendx-usb
+      - name: Test the host with generated video
+        run: build/macos/venv/bin/python3 -m unittest discover -s host -p test_macos.py -v
+
   android:
     name: Android app
     runs-on: ubuntu-24.04

@@ -483,10 +483,10 @@ computer's address manually over Wi-Fi. See [Troubleshooting](docs/TROUBLESHOOTI
 
 ## Build from source
 
-See [Building from source](docs/BUILDING.md), which also covers running ExtendX on a Mac (experimental)
-from source. CI tests Windows mirroring with generated video
-and builds the Linux package, Windows installer and an Android debug APK on pushes to
-`main` and pull requests. It also checks installing, updating and uninstalling on Windows.
+See [Building from source](docs/BUILDING.md) for setup instructions, including the experimental
+macOS host. On pushes to `main` and pull requests, CI builds the Linux package, Windows
+installer, macOS app and Android debug APK. It tests the Windows and macOS hosts with
+generated video and checks installing, updating and uninstalling on Windows.
 Signed Android release APKs are built locally.
 
 ## Contribute

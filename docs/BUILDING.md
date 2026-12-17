@@ -197,13 +197,22 @@ Adding the display uses `CGVirtualDisplay`, a private macOS API that has been st
 macOS 11 and that other display apps use too. It is fine for building ExtendX yourself;
 an app using it is not accepted on the App Store.
 
-Run the macOS checks after the first launch. They exercise touch gestures, the window's
-server and a whole encrypted session against the helper's test picture, without recording
-the screen, adding a display or moving the pointer:
+To run the macOS checks without opening the app, use the same steps as CI. The first
+command prepares the Python environment and builds both native helpers.
 
 ```bash
-(cd host && ../build/macos/venv/bin/python3 -m unittest test_macos)
+packaging/macos/extendx --help
+build/macos/venv/bin/python3 -m unittest discover -s host -p test_macos.py -v
 ```
+
+These checks cover gestures, the window's server, pairing, reconnecting, rotation, mode
+changes and cleanup after a capture failure. The sessions stream an H.264 test picture
+and simulate the virtual display. They don't record the screen or move the pointer.
+
+For a device check, connect over Wi-Fi, choose Extend and move a window onto the new
+display. Rotate the device, switch to Mirror and back, then disconnect. Check that the
+virtual display disappears and the Mac plays sound again. Reconnect without a new PIN.
+Repeat over USB and unplug the cable during streaming to check recovery.
 
 ## Linux host
 

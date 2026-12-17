@@ -72,8 +72,9 @@ writing the Linux helper's message format. It stays up for the whole session and
 size, frame rate or display on a `stream` line, because the first encoder of a process takes
 up to two seconds to start and later ones a millisecond. A new ScreenCaptureKit stream always
 opens with a picture, so every switch reaches the device at once, and the last picture is
-encoded again a few times after the screen stops changing so text sharpens. The pointer is
-polled at 120 Hz and its shape sent as an image for the device to draw. The `audio` command
+encoded again a few times after the screen stops changing so text sharpens. The helper polls
+the pointer at 120 Hz while it moves and 20 Hz after one second at rest. It sends the
+pointer shape as an image for the device to draw. The `audio` command
 reads the Mac's sound through a Core Audio process tap, muting the Mac meanwhile. macOS has no
 touch injection, so the host turns touches into mouse, click-count and pixel-scroll events
 with CoreGraphics. [extendx-usb](../host/macos/extendx-usb.c) is the usbfs bridge redone with
