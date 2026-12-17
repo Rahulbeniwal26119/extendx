@@ -423,7 +423,8 @@ your choice. To mirror a different monitor, run the host with `--mirror-monitor 
 **Does it work on Windows, macOS, KDE, or X11?** Windows 10/11 has a
 [preview](#windows-preview) installer: mirroring works on its own, and extending
 works with a [virtual display driver](#extend-on-windows). GNOME on Wayland needs no extra
-driver. macOS runs from source as an experimental host (see [Building](docs/BUILDING.md#macos-host-experimental)); KDE and X11 are unsupported. Showing your device on the computer is Ubuntu
+driver. The experimental macOS host can run from source or a [locally built DMG](docs/BUILDING.md#macos-host-experimental).
+Touch Input is optional and off by default on Mac. KDE and X11 are unsupported. Showing your device on the computer is Ubuntu
 only for now.
 
 **Why is the mirrored picture softer than my tablet's screen?** Mirroring can only send the

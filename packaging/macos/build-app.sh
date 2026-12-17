@@ -1,11 +1,13 @@
 #!/bin/sh
-# Build build/macos/ExtendX.app: ExtendX's window as a Mac app, for this source tree (it
-# runs the tree in place, so build it again after moving the tree). The app may be moved
-# anywhere, /Applications included. Rebuilding it makes macOS ask for its permissions again.
+# Build the launcher for the current source tree, or stage a standalone app for build-dmg.sh.
 set -e
 root=$(cd "$(dirname "$0")/../.." && pwd)
-app="$root/build/macos/ExtendX.app"
-work="$root/build/macos/app"
+out="$root/build/macos"
+if [ "${1:-}" = --standalone ]; then
+    out="$out/distribution"
+fi
+app="$out/ExtendX.app"
+work="$out/app"
 rm -rf "$app" "$work"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/icon.iconset"
 swiftc -O -target "$(uname -m)-apple-macos13.0" "$root/packaging/macos/app.swift" -o "$app/Contents/MacOS/ExtendX"
@@ -36,10 +38,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAudioCaptureUsageDescription</key><string>ExtendX plays this Mac's sound on your device.</string>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
-    <key>ExtendXRoot</key><string>$root</string>
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app"
+if [ "${1:-}" != --standalone ]; then
+    plutil -insert ExtendXRoot -string "$root" "$app/Contents/Info.plist"
+    codesign --force --sign - "$app"
+fi
 rm -rf "$work"
 echo "built $app"

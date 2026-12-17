@@ -161,7 +161,35 @@ the encrypted connection on loopback without capturing your screen.
 
 ## macOS host (experimental)
 
-macOS support is experimental: expect rough edges, and please report what you find.
+The experimental Mac app works on macOS 13 or newer. If you have a DMG for your
+Mac's architecture, open it and drag **ExtendX** to **Applications**. The app includes
+Python and the native helpers. You can eject the disk image before launching ExtendX.
+
+Choose **Start Sharing** and allow **Screen Recording** to show the Mac on your device.
+You can use both Extend and Mirror with **Touch Input** off. To control the Mac from
+your device, enable **Permissions → Touch Input**. When sharing starts, macOS asks
+for **Accessibility** access for touch, pen and shortcut keys. Changing the switch
+during a session restarts sharing. After granting a permission, quit and reopen ExtendX.
+Older builds enabled touch by default, so enable it once in this version if you want it.
+
+The first time you play Mac sound on the device, allow **System Audio Recording**
+(macOS 14.2 or newer). Allow incoming connections if the firewall asks so the device
+can discover the Mac over Wi-Fi.
+
+### Building a macOS disk image
+
+On a Mac with the Xcode Command Line Tools and `uv` installed, run the following
+commands from the repository root. The builder uses a relocatable Python runtime
+and produces an ad hoc signed app for the build machine's architecture. The image
+is for local testing and has no Apple notarization.
+
+```bash
+uv python install 3.11
+packaging/macos/build-dmg.sh
+packaging/macos/test-dmg.sh "dist/ExtendX-$(cat VERSION)-macOS-$(uname -m).dmg"
+```
+
+### Running from the source tree
 
 On macOS 13 or newer (Apple silicon or Intel) with the Xcode Command Line Tools
 (`xcode-select --install`) and Python 3.10 or newer (Homebrew's `python@3.12` works):
@@ -172,17 +200,13 @@ open build/macos/ExtendX.app
 ```
 
 The first launch creates a Python environment in `build/macos/venv` and builds the native
-helpers in `host/macos` (`build.sh`), so it takes a minute. Click **Start Sharing**, then
-allow what macOS asks for: **Screen Recording** to show the Mac on the device,
-**Accessibility** for touches and the shortcut keys, and **System Audio Recording** the first
-time the device plays the Mac's sound (macOS 14.2 or newer). macOS keeps these permissions
-for ExtendX.app and asks again only when the app is rebuilt. After allowing Screen Recording
-or Accessibility, quit and reopen ExtendX. Allow incoming connections if the firewall asks;
-Wi-Fi discovery needs them.
+helpers in `host/macos`. This development app runs the source tree in place. Rebuild it
+if you move the checkout.
 
 To run without the app, use `packaging/macos/extendx` (the window, in a browser) or
-`packaging/macos/extendx --help` (the host in a terminal, with the Linux host's options).
-macOS then asks for the permissions for the terminal app instead.
+`packaging/macos/extendx --help` (the host in a terminal). The command-line host
+also starts with touch disabled. Use `packaging/macos/extendx --allow-input` to opt in.
+macOS then asks for permissions for the terminal app.
 
 The device picks Extend or Mirror. Extend adds a HiDPI virtual display at the device's own
 resolution (capped by `--max-width`, 2560 by default), arranged in System Settings ›

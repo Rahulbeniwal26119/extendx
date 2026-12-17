@@ -13,14 +13,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var quitting = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        let root = Bundle.main.object(forInfoDictionaryKey: "ExtendXRoot") as? String ?? ""
         NSApp.mainMenu = menu()
         var env = ProcessInfo.processInfo.environment
         env["EXTENDX_APP"] = Bundle.main.bundlePath
-        // Apps started from the Finder get a bare PATH; Homebrew's Python lives here.
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        if let root = Bundle.main.object(forInfoDictionaryKey: "ExtendXRoot") as? String {
+            // Source builds find Homebrew's Python even when launched from Finder.
+            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+            child.executableURL = URL(fileURLWithPath: root + "/packaging/macos/extendx")
+        } else {
+            let resources = Bundle.main.resourceURL!
+            env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+            child.executableURL = resources.appendingPathComponent("runtime/bin/python3")
+            child.arguments = ["-EsB", resources.appendingPathComponent("host/extendx_ui.py").path]
+        }
         let out = Pipe()
-        child.executableURL = URL(fileURLWithPath: root + "/packaging/macos/extendx")
         child.environment = env
         child.standardOutput = out
         child.terminationHandler = { [weak self] _ in
@@ -31,7 +37,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do {
             try child.run()
         } catch {
-            fail("ExtendX could not start from \(root): \(error.localizedDescription). Run packaging/macos/build-app.sh again.")
+            fail("ExtendX could not start. \(error.localizedDescription)")
         }
         // Setup may print first; the window's address is the line that starts with http.
         Thread.detachNewThread { [weak self] in

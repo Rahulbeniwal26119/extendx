@@ -58,8 +58,7 @@ CONSOLE_PYTHON = sibling("python.exe")
 WINDOWED_PYTHON = sibling("pythonw.exe")
 
 # No Extend switch here: the device picks Extend or Mirror each time it connects.
-# The Mac host takes touches unless told not to, as the Linux one does.
-DEFAULTS = {"touch": MAC, "encoder": "auto", "fps": 60, "display": "auto",
+DEFAULTS = {"touch": False, "encoder": "auto", "fps": 60, "display": "auto",
             "autostart": False, "panel": ""}
 
 
@@ -67,6 +66,11 @@ def load_settings():
     try:
         with open(SETTINGS, encoding="utf-8") as handle:
             saved = json.load(handle)
+        if not isinstance(saved, dict):
+            return dict(DEFAULTS)
+        if MAC:
+            # Older builds saved touch=True even when only the frame rate changed.
+            saved["touch"] = saved.get("touchOptIn") is True
         return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
     except (OSError, ValueError):
         return dict(DEFAULTS)
@@ -74,6 +78,9 @@ def load_settings():
 
 def save_settings(values):
     os.makedirs(STORE, exist_ok=True)
+    if MAC:
+        values = dict(values)
+        values["touchOptIn"] = values.pop("touch", False)
     with open(SETTINGS, "w", encoding="utf-8") as handle:
         json.dump(values, handle, indent=1)
 
@@ -165,22 +172,20 @@ class Host:
             if self.running():
                 return
             if MAC:
-                command = [sys.executable, "-u", os.path.join(HERE, "extendx_mac.py"),
+                command = [sys.executable, "-EsBu", os.path.join(HERE, "extendx_mac.py"),
                            "--events", "--fps", str(int(settings["fps"]))]
-                if not settings["touch"]:
-                    command.append("--no-input")
             else:
                 command = [CONSOLE_PYTHON, "-u", os.path.join(HERE, "extendx_windows.py"),
                            "--events", "--fps", str(int(settings["fps"])),
                            "--encoder", str(settings["encoder"]),
                            "--display", str(settings["display"])]
-                if settings["touch"]:
-                    command.append("--allow-input")
+            if settings["touch"]:
+                command.append("--allow-input")
             self.process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                 bufsize=1, creationflags=NO_WINDOW)
-            self.hub.state.update(running=True, error="", stream=None, approve=None, pair=None)
+            self.hub.state.update(running=True, ready=None, error="", stream=None, approve=None, pair=None)
             self.hub.publish({"type": "running", "running": True})
             for pipe, reader in ((self.process.stdout, self._events),
                                  (self.process.stderr, self._log)):
@@ -455,6 +460,8 @@ class Handler(BaseHTTPRequestHandler):
             name, value = body.get("name"), body.get("value")
             if name not in DEFAULTS:
                 return {"ok": False, "message": "unknown setting"}
+            if MAC and name == "touch" and not isinstance(value, bool):
+                return {"ok": False, "message": "Touch Input must be on or off"}
             if name == "fps":
                 value = max(10, min(int(value), 144))
             if name in ("touch", "autostart"):

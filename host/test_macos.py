@@ -181,8 +181,9 @@ class WindowTests(unittest.TestCase):
     def setUp(self):
         from http.server import ThreadingHTTPServer
 
-        self.enterContext(patch.object(ui, "SETTINGS", os.path.join(self.enterContext(tempfile.TemporaryDirectory()),
-                                                                    "ui.json")))
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(ui, "STORE", directory))
+        self.enterContext(patch.object(ui, "SETTINGS", os.path.join(directory, "ui.json")))
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), ui.Handler)
         self.server.daemon_threads = True
         self.server.token, self.server.hub, self.server.seen = "righttoken", ui.Hub(), 0.0
@@ -213,16 +214,41 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(self.post({"action": "setup"})["ok"])     # the Windows driver install
         self.server.host.send.assert_called_once()
 
-    def test_the_host_runs_the_mac_host_with_touch_unless_turned_off(self):
-        self.assertTrue(ui.DEFAULTS["touch"])
-        with patch.object(ui.subprocess, "Popen") as spawn:
-            spawn.return_value = Mock(poll=Mock(return_value=None), stdout=[], stderr=[])
-            ui.Host(ui.Hub()).start({**ui.DEFAULTS, "touch": False, "fps": 90})
-        command = spawn.call_args[0][0]
-        self.assertTrue(command[2].endswith("extendx_mac.py"))
-        self.assertEqual(command[command.index("--fps") + 1], "90")
-        self.assertIn("--no-input", command)
-        self.assertEqual(spawn.call_args[1]["creationflags"], 0)
+    def test_touch_requires_an_explicit_choice_even_after_upgrade(self):
+        self.assertFalse(ui.load_settings()["touch"])
+        with open(ui.SETTINGS, "w") as f:
+            json.dump({"touch": True, "fps": 90}, f)  # old default
+        self.server.settings = ui.load_settings()
+        self.assertFalse(self.server.settings["touch"])
+        self.assertFalse(self.post({"action": "setting", "name": "touch", "value": "false"})["ok"])
+        for enabled in (True, False):
+            self.assertTrue(self.post({"action": "setting", "name": "touch", "value": enabled})["ok"])
+            self.assertIs(ui.load_settings()["touch"], enabled)
+            self.assertEqual(ui.load_settings()["fps"], 90)
+
+    def test_host_allows_input_only_after_opt_in(self):
+        for settings in (ui.DEFAULTS, {**ui.DEFAULTS, "touch": True}):
+            with patch.object(ui.subprocess, "Popen") as spawn:
+                spawn.return_value = Mock(poll=Mock(return_value=None), stdout=[], stderr=[])
+                ui.Host(ui.Hub()).start({**settings, "fps": 90})
+            command = spawn.call_args[0][0]
+            self.assertTrue(command[2].endswith("extendx_mac.py"))
+            self.assertEqual(command[command.index("--fps") + 1], "90")
+            self.assertEqual("--allow-input" in command, settings["touch"])
+            self.assertEqual(spawn.call_args[1]["creationflags"], 0)
+
+    def test_screen_sharing_alone_never_requests_accessibility(self):
+        with patch.object(mac.cg, "CGPreflightScreenCaptureAccess", return_value=True), \
+                patch.object(mac.cg, "CGPreflightPostEventAccess", return_value=False) as check, \
+                patch.object(mac.cg, "CGRequestPostEventAccess") as request:
+            mac.ask_permissions(False)
+            check.assert_not_called()
+            request.assert_not_called()
+            mac.ask_permissions(True)
+            request.assert_called_once_with()
+            check.return_value = True
+            self.assertTrue(mac.ask_permissions(True)["input"])
+            request.assert_called_once_with()
 
 
 @unittest.skipUnless(os.access(mac.HELPER, os.X_OK), "run host/macos/build.sh first")
@@ -237,7 +263,7 @@ class SessionTests(unittest.TestCase):
         self.enterContext(patch.object(mac, "spawn", lambda *a: real_spawn(*a, *(
             ["--source", "pattern"] if a[0] == "capture" else []))))
         self.pair_key = None
-        self.args = SimpleNamespace(max_width=2560, bitrate=4000, fps=60, no_input=True, mirror=False,
+        self.args = SimpleNamespace(max_width=2560, bitrate=4000, fps=60, allow_input=False, mirror=False,
                                     mirror_display=0, stats=False)
 
     def connect(self, mode="mirror"):
@@ -351,6 +377,16 @@ class SessionTests(unittest.TestCase):
         while not self.packet()[0] & protocol.FLAG_KEYFRAME:
             self.assertLess(time.monotonic(), deadline)
         self.disconnect()
+
+    def test_denied_accessibility_keeps_streaming_without_input(self):
+        self.args.allow_input = True
+        with patch.object(mac.cg, "CGPreflightPostEventAccess", return_value=False):
+            header = self.connect()
+            for feature in ("touch", "pen", "keys"):
+                self.assertFalse(header[feature])
+            self.assertIsNone(self.session.input)
+            self.assertTrue(self.packet()[0] & protocol.FLAG_KEYFRAME)
+            self.disconnect()
 
     def test_paired_reconnect_in_extend_mode_rotates_and_switches_to_mirror(self):
         self.connect()

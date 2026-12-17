@@ -6,7 +6,7 @@ helper (macos/extendx-mac, built by macos/build.sh) adds the virtual display, ca
 with ScreenCaptureKit and encodes it with VideoToolbox; this file talks to the device,
 turns its touches into mouse and scroll events, and bridges USB cables.
 
-Needs Screen Recording and Accessibility (to control the Mac) for the app it runs in.
+Needs Screen Recording. Optional touch control also needs Accessibility.
 """
 import argparse
 import ctypes
@@ -109,10 +109,6 @@ def display_bounds(display):
     """-> (x, y, w, h) of a display on the desktop, in points."""
     r = cg.CGDisplayBounds(display)
     return r.origin.x, r.origin.y, r.size.width, r.size.height
-
-
-def permissions():
-    return {"screen": bool(cg.CGPreflightScreenCaptureAccess()), "input": bool(cg.CGPreflightPostEventAccess())}
 
 
 # --------------------------------------------------------------------------- touch, pen, keys
@@ -757,9 +753,10 @@ class MacSession(StreamSession):
                     raise RuntimeError(SCREEN_RECORDING_OFF if p is not None and p.returncode == EXIT_NO_SCREEN_RECORDING
                                        else "no picture from the screen capture")
             self.size = self.stream_size
-            if not self.args.no_input:
-                self.input = Input(lambda: display_bounds(self.display_id))
-                if not cg.CGPreflightPostEventAccess():
+            if self.args.allow_input:
+                if cg.CGPreflightPostEventAccess():
+                    self.input = Input(lambda: display_bounds(self.display_id))
+                else:
                     log("! " + TOUCH_OFF)
                     event("error", message=TOUCH_OFF)
             self._announce()
@@ -956,7 +953,8 @@ def mac_name():
 
 def ask_permissions(want_input):
     """Ask macOS once for what is missing (it adds ExtendX to the lists in System Settings)."""
-    have = permissions()
+    have = {"screen": bool(cg.CGPreflightScreenCaptureAccess()),
+            "input": want_input and bool(cg.CGPreflightPostEventAccess())}
     if not have["screen"]:
         cg.CGRequestScreenCaptureAccess()
         log("! Screen Recording is off: allow it in System Settings › Privacy & Security › "
@@ -974,7 +972,10 @@ def main():
     ap.add_argument("--fps", type=int, default=120, help="highest frame rate a device may ask for (default 120)")
     ap.add_argument("--bitrate", type=int, default=20000, help="kbit/s (default 20000)")
     ap.add_argument("--max-width", type=int, default=2560, help="cap the display's long side (default 2560)")
-    ap.add_argument("--no-input", action="store_true", help="don't accept touch input")
+    touch = ap.add_mutually_exclusive_group()
+    touch.add_argument("--allow-input", action="store_true",
+                       help="enable touch, pen and shortcut keys (asks for Accessibility)")
+    touch.add_argument("--no-input", dest="allow_input", action="store_false", help=argparse.SUPPRESS)
     ap.add_argument("--mirror", action="store_true",
                     help="mirror a display for every device instead of adding one "
                          "(devices can also choose this themselves)")
@@ -993,7 +994,7 @@ def main():
     protocol.EVENTS = args.events
     if not os.access(HELPER, os.X_OK):
         sys.exit(f"{HELPER} is missing: run host/macos/build.sh")
-    have = ask_permissions(not args.no_input)
+    have = ask_permissions(args.allow_input)
 
     stop = threading.Event()
     threading.Thread(target=discovery_loop, args=(args.port, stop, broadcast_addresses), daemon=True).start()
